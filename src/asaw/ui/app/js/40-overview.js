@@ -62,7 +62,10 @@
       items.push({ kind: "warn", text: "The endpoint serves " + s.loaded_model + ", not the active production model " + s.active_model + ". The next run loads the production model back by itself.",
         action: ["Spark health", function () { go("health"); }] });
     }
-    if (gwUpdateWaiting()) {
+    if (gwNewVersion()) {
+      items.push({ kind: "info", text: "Version " + gwNewVersion() + " of the app is out. " + (gwSparkVersion() ? gwSparkName() + " runs " + gwSparkVersion() + "." : gwSparkName() + " does not run a published version yet."),
+        action: ["Versions…", function (b) { gwVersionsOpen(b); }], id: "ov-version" });
+    } else if (gwUpdateWaiting()) {
       const u = gwUpdateHint();
       items.push({ kind: "info", text: "The app on " + gwSparkName() + " is not the same as this computer's copy: " + plural(u.changes, "file") + (u.changes === 1 ? " differs" : " differ") + ". Updating copies them and restarts the API; the model stays loaded.",
         action: ["Update this Spark…", function (b) { gwUpdateOpen(b); }], id: "ov-update" });

@@ -136,8 +136,11 @@ def digest_of(diff: Dict[str, Any], seen: Dict[str, Any]) -> str:
 
 
 def build_plan(root: Path, spark: Dict[str, Any], address: str, remote_dir: str, seen: Dict[str, Any],
-               local: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Everything the person is shown before they confirm an update. `seen` is what LOOK found (reading only)."""
+               local: Optional[Dict[str, Dict[str, Any]]] = None, release: Optional[str] = None, older: bool = False,
+               follows: bool = False) -> Dict[str, Any]:
+    """Everything the person is shown before they confirm an update. `seen` is what LOOK found (reading only).
+    `release`: the files are those of this published version (releases.py), not this computer's own copy;
+    `older`: it comes before the version that runs on the Spark now; `follows`: the dashboard moves to it as well."""
     local = local if local is not None else local_files(root)
     diff = compare(local, seen)
     name = spark.get("name") or address
@@ -167,11 +170,14 @@ def build_plan(root: Path, spark: Dict[str, Any], address: str, remote_dir: str,
     edited = [e["name"] for e in put if e["edited"]]
     config = [e["name"] for e in put if e["name"].startswith(CONFIG_PREFIX) and e["why"] == "changed"]
     if edited:
-        notes.append({"kind": "warn", "text": "%s changed on the Spark since the last copy and %s replaced by this computer's version: %s. The Spark's version is kept in the copy made before the update."
-                      % (_count(len(edited), "file was", "files were"), "is" if len(edited) == 1 else "are", _some(edited))})
+        notes.append({"kind": "warn", "text": "%s changed on the Spark since the last copy and %s replaced by %s: %s. The Spark's version is kept in the copy made before the update."
+                      % (_count(len(edited), "file was", "files were"), "is" if len(edited) == 1 else "are",
+                         "the one of version %s" % release if release else "this computer's version", _some(edited))})
     if config:
         notes.append({"kind": "info" if not set(config) & set(edited) else "warn",
-                      "text": "The configuration changes: %s. The Spark gets this computer's settings; anything set differently on the Spark is replaced." % _some(config)})
+                      "text": "The configuration changes: %s. The Spark gets %s settings; anything set differently on the Spark is replaced." % (_some(config), "version %s's" % release if release else "this computer's")})
+    if older:
+        notes.append({"kind": "info", "text": "Version %s is older than the one on the Spark now. What newer features stored stays in the database, but the older version may not show it." % release})
     if pip:
         notes.append({"kind": "info", "text": "pyproject.toml changed, so the Python packages are installed again on the Spark (pip, from pypi.org). That needs its internet connection and can take a few minutes."})
     if any(e["name"] == "scripts/bootstrap.sh" for e in put):
@@ -184,8 +190,9 @@ def build_plan(root: Path, spark: Dict[str, Any], address: str, remote_dir: str,
                       % (name, "" if not api.get("busy") else " unless you choose to stop it"),
              "backup": "The %s that will be replaced or removed are kept in %s/var/updates on the Spark. The last five updates are kept."
                        % (_count(len([e for e in put if e["why"] == "changed"]) + len(remove), "file", "files"), resolved),
-             "copy": "%s from %s on this computer%s." % (_count(len(put), "file is copied", "files are copied"), root,
-                                                         ("; %s" % _count(len(remove), "file that no longer exists here is removed", "files that no longer exist here are removed")) if remove else ""),
+             "copy": "%s from %s%s." % (_count(len(put), "file is copied", "files are copied"),
+                                        "version %s, whose signature was checked on this computer" % release if release else "%s on this computer" % root,
+                                        ("; %s" % _count(len(remove), "file that is not part of it is removed", "files that are not part of it are removed")) if remove else ""),
              "packages": "Runs pip install in the app's own Python environment on the Spark.",
              "load": "Loads the new code once on the Spark, without starting it. If it does not load, the previous files are put back and the running app is not interrupted.",
              "restart": "Stops the app's API on %s (the one that runs from this folder, no other) and starts it again with scripts/start.sh. The model stays loaded." % name,
@@ -194,7 +201,7 @@ def build_plan(root: Path, spark: Dict[str, Any], address: str, remote_dir: str,
     steps.append({"id": "connect", "title": "Reconnect", "detail": "The dashboard opens again on %s by itself." % name})
 
     return {"spark": {"id": spark.get("id"), "name": name, "address": address, "user": user}, "path": remote_dir, "resolved": resolved,
-            "source": str(root), "computer": platform.node().split(".")[0],
+            "source": str(root), "release": release, "older": bool(older), "computer": platform.node().split(".")[0],
             "build": {"here": diff["build_here"], "spark": diff["build_spark"], "recorded": seen.get("build") or None},
             "last": seen.get("last") or None, "last_update": seen.get("last_update") or None, "same": diff["same"], "nothing": nothing, "pip": pip,
             "put": [{k: e[k] for k in ("name", "why", "size", "edited")} for e in put[:LISTED]], "put_count": len(put),
@@ -204,7 +211,8 @@ def build_plan(root: Path, spark: Dict[str, Any], address: str, remote_dir: str,
             "busy": list(api.get("busy") or []), "answered": bool(api.get("answered")), "api_running": bool(api.get("running")),
             "keeps": ["The Spark's keys, its database, runs, approvals, uploaded documents and agent memory stay as they are.",
                       "The model stays loaded, and no model is downloaded, approved or activated.",
-                      "Nothing on this computer changes, and no other Spark is touched."],
+                      "No other Spark is touched. The dashboard on this computer moves to version %s as well, and this page reloads." % release if follows
+                      else "Nothing on this computer changes, and no other Spark is touched."],
             "digest": digest_of(diff, seen)}
 
 

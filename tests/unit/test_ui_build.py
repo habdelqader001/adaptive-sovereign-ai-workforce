@@ -6,7 +6,11 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "src" / "asaw" / "ui" / "app"
@@ -28,6 +32,18 @@ def test_dashboard_is_what_its_sources_produce():
     build_ui = _build_ui()
     assert build_ui.problems() == []
     assert INDEX.read_text(encoding="utf-8") == build_ui.build(), "static/index.html is out of date: run scripts/build_ui.py"
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is needed to read JavaScript (GitHub's test machines have it)")
+def test_the_script_of_the_built_page_can_be_read(tmp_path):
+    """One misplaced line in any part leaves an empty page, and nothing else here would notice."""
+    scripts = re.findall(r"<script[^>]*>(.*?)</script>", INDEX.read_text(encoding="utf-8"), re.S)
+    assert scripts
+    for number, text in enumerate(scripts):
+        path = tmp_path / ("part%d.js" % number)
+        path.write_text(text, encoding="utf-8")
+        done = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
 
 
 def test_build_refuses_markup_injection_constructs(tmp_path, monkeypatch):

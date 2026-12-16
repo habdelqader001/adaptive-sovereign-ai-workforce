@@ -6,17 +6,20 @@
   function gwCanUpdate() { return state.mode === "gateway" && gwHas("update") && gwConn().state === "connected"; }
   // What the gateway found the last time it compared: {available, changes, build_here, build_spark, possible}, or null.
   function gwUpdateHint() { const u = gw.info && gw.info.update; return u && typeof u === "object" ? u : null; }
-  function gwUpdateWaiting() { const u = gwUpdateHint(); return !!(gwCanUpdate() && u && u.available && u.possible !== false); }
+  // A Spark that runs a published version is not "behind" this computer's folder: see 28-versions.js for what it is told.
+  function gwUpdateWaiting() { const u = gwUpdateHint(); return !!(gwCanUpdate() && u && u.available && u.possible !== false && gwFolderUpdates() && !gwSparkVersion()); }
   function gwUpdateLabel() {
     const u = gwUpdateHint();
     return u && u.available ? plural(u.changes, "file") + " differ" + (u.changes === 1 ? "s" : "") + " from this computer" : u && u.possible ? "same as this computer" : null;
   }
-  async function gwUpdateOpen(opener) {
+  // `version`: a published version. Without one it is this computer's own copy of the app, where that is what Sparks get.
+  async function gwUpdateOpen(opener, version) {
     if (!gwCanUpdate() || gw.busy) return;
+    if (!version && !gwFolderUpdates()) { gwVersionsOpen(opener); return; }
     gw.busy = true;
     if (opener && opener.nodeType) lock(opener, true);
     let plan = null;
-    try { plan = await gwCall("/gateway/update/check", {}, 90000); }
+    try { plan = await gwCall("/gateway/update/check", version ? { version: version } : {}, version ? 180000 : 90000); }
     catch (err) { notify("error", gwErr(err)); }
     finally { gw.busy = false; if (opener && opener.nodeType) lock(opener, false); }
     if (plan) { gwRefresh(); gwUpdateDialog(plan); }
@@ -30,7 +33,7 @@
         h("span", { class: "xs muted num upd-size" }, fsize(f.size))));
     });
     (plan.remove || []).forEach(function (name) {
-      rows.push(h("li", null, st("neutral", "Removed"), h("span", { class: "upd-name" }, h("span", { class: "mono xs break" }, String(name))), h("span", { class: "xs muted upd-size" }, "no longer on this computer")));
+      rows.push(h("li", null, st("neutral", "Removed"), h("span", { class: "upd-name" }, h("span", { class: "mono xs break" }, String(name))), h("span", { class: "xs muted upd-size" }, plan.release ? "not part of version " + plan.release : "no longer on this computer")));
     });
     const more = (plan.put_count || 0) + (plan.remove_count || 0) - rows.length;
     if (more > 0) rows.push(h("li", null, h("span"), h("span", { class: "xs muted" }, "and " + more + " more")));
@@ -39,11 +42,12 @@
   function gwUpdateDialog(plan) {
     const sp = plan.spark || {}, name = sp.name || gwSparkName(), who = sp.user || "your account", build = plan.build || {};
     const blockers = Array.isArray(plan.blockers) ? plan.blockers : [], busy = Array.isArray(plan.busy) ? plan.busy : [];
-    const where = "From " + (plan.source || "this computer") + " on " + (plan.computer || "this computer") + " to " + (plan.resolved || plan.path) + " on " + name + ", as " + who + ".";
+    const rel = plan.release ? String(plan.release) : "";
+    const where = rel ? "Version " + rel + ", checked on " + (plan.computer || "this computer") + ", to " + (plan.resolved || plan.path) + " on " + name + ", as " + who + "." : "From " + (plan.source || "this computer") + " on " + (plan.computer || "this computer") + " to " + (plan.resolved || plan.path) + " on " + name + ", as " + who + ".";
     if (plan.nothing && !blockers.length) {
       const last = plan.last || {};
-      const d0 = openDialog({ title: name + " is up to date", sub: where,
-        body: [callout("ok", [h("p", null, h("strong", null, "Nothing to update. "), "The app on " + name + " is the same as on this computer: " + plural(plan.same || 0, "file") + (build.here ? ", version " + build.here : "") + "."),
+      const d0 = openDialog({ title: rel ? name + " already has version " + rel : name + " is up to date", sub: where,
+        body: [callout("ok", [h("p", null, h("strong", null, "Nothing to update. "), "The app on " + name + " is " + (rel ? "exactly version " + rel : "the same as on this computer") + ": " + plural(plan.same || 0, "file") + (build.here && !rel ? ", version " + build.here : "") + "."),
           last.updated_at ? h("p", { class: "small" }, "Last updated ", timeEl(last.updated_at, true), last.updated_from ? " from " + last.updated_from : "", ".") : null]),
           plan.left_count ? muted(plural(plan.left_count, "file") + " inside the app's folders " + (plan.left_count === 1 ? "is" : "are") + " only on the Spark and " + (plan.left_count === 1 ? "stays" : "stay") + " there: " + (plan.left || []).slice(0, 6).join(", ") + (plan.left_count > 6 ? " and more" : "") + ".") : null],
         foot: [btn("Close", function () { d0.close(); }, { cls: "primary", id: "gw-update-close" })] });
@@ -51,9 +55,9 @@
     }
     const msg = h("p", { class: "form-msg", role: "alert", id: "gw-update-msg" });
     const force = busy.length ? h("input", { type: "checkbox", id: "gw-update-force" }) : null;
-    const go2 = btn("Update " + name, null, { cls: "primary", icon: "upload", id: "gw-update-go" });
+    const go2 = btn(rel ? (plan.older ? "Go back to " : "Install ") + rel : "Update " + name, null, { cls: "primary", icon: "upload", id: "gw-update-go" });
     const cancel = btn("Cancel", function () { d.close(); }, { cls: "ghost" });
-    const again = btn("Check again", function () { d.close(); gwUpdateOpen(null); }, { icon: "refresh", cls: "ghost" });
+    const again = btn("Check again", function () { d.close(); gwUpdateOpen(null, rel || undefined); }, { icon: "refresh", cls: "ghost" });
     lock(go2, blockers.length > 0);
     const total = (plan.put_count || 0) + (plan.remove_count || 0);
     const lu = plan.last_update, luWhen = lu && isNum(lu.finished) ? timeEl(new Date(lu.finished * 1000).toISOString(), true) : null;
@@ -62,9 +66,9 @@
       // an update that ended badly while nobody was watching (the page was closed, or the gateway was restarted)
       lu && lu.done && lu.ok === false ? callout("warn", h("p", null, h("strong", null, "The last update of " + name + " did not go through"), luWhen ? [" (", luWhen, ")"] : null, ": " + String(lu.error || "no reason was written down") + (lu.rolled_back ? " It was undone." : "")))
         : lu && !lu.done && !(plan.blockers || []).length ? callout("warn", h("p", null, h("strong", null, "An earlier update of " + name + " was interrupted before it finished. "), "The files below are what still differs; updating again completes it.")) : null,
-      h("p", null, h("strong", null, plural(total, "file") + (total === 1 ? " differs" : " differ") + " from this computer's copy. "),
+      h("p", null, h("strong", null, plural(total, "file") + (total === 1 ? " differs" : " differ") + (rel ? " from version " + rel + ". " : " from this computer's copy. ")),
         plural(plan.same || 0, "file") + (plan.same === 1 ? " is" : " are") + " the same" + (plan.size ? "; " + plan.size + " are copied" : "") + ".",
-        build.here ? h("span", { class: "xs muted" }, " Version here " + build.here + (build.spark ? ", on the Spark " + build.spark : "") + ".") : null),
+        build.here && !rel ? h("span", { class: "xs muted" }, " Version here " + build.here + (build.spark ? ", on the Spark " + build.spark : "") + ".") : null),
       details("gw-update-files", "The files (" + total + ")", function () { return gwUpdateFiles(plan); }, total <= 14),
       (plan.notes || []).map(function (n) { return callout(n.kind === "warn" ? "warn" : "info", h("p", null, String(n.text))); }),
       h("div", { class: "stack g1" }, h("span", { class: "sub-label" }, "What will be done, in this order"),
@@ -75,7 +79,7 @@
       plan.api_running && plan.answered === false ? callout("info", h("p", null, "The app on " + name + " did not say what is running, so a run in progress may be cut off. The update asks again before it changes anything.")) : null,
       plan.api_running === false ? callout("info", h("p", null, "The app's API is not running on " + name + " right now. The update starts it.")) : null,
       msg];
-    const d = openDialog({ title: "Update " + name + "?", cls: "wide", sub: where, body: body, foot: [cancel, again, go2] });
+    const d = openDialog({ title: rel ? (plan.older ? "Go back to version " + rel + " on " + name + "?" : "Install version " + rel + " on " + name + "?") : "Update " + name + "?", cls: "wide", sub: where, body: body, foot: [cancel, again, go2] });
     focusLater(cancel);                  // the safe choice has the focus; updating takes a deliberate step
     go2.addEventListener("click", async function () {
       if (locked(go2)) return;
@@ -108,7 +112,7 @@
     gw.updateShown = r.id;
     gwCall("/gateway/update/seen", {}).catch(function () { /* it is forgotten after an hour either way */ });
     if (r.ok) {
-      notify("ok", (r.name || "The Spark") + " was updated: " + plural(r.files || 0, "file") + " copied" + (r.removed ? ", " + r.removed + " removed" : "") + ". Its API restarted and answers; the model was left as it was.", 15000);
+      notify("ok", (r.name || "The Spark") + (r.version ? " now runs version " + r.version + ": " : " was updated: ") + plural(r.files || 0, "file") + " copied" + (r.removed ? ", " + r.removed + " removed" : "") + ". Its API restarted and answers; the model was left as it was.", 15000);
       refreshSystem(); viewHook("reload");
       return;
     }

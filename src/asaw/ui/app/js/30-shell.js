@@ -289,7 +289,10 @@
       { sep: true },
       { group: "Connected to " + gwSparkName() },
       { label: "Switch Spark…", icon: "spark", onSelect: gwSwitch, tip: "Disconnects and shows the Sparks on this network. Saved keys stay on this computer." },
-    ].concat(gwCanUpdate() ? [
+    ].concat(gwHas("releases") ? [
+      { label: "Versions…", icon: "upload", hint: gwNewVersion() ? gwNewVersion() + " is out" : null, onSelect: function () { gwVersionsOpen(null); },
+        tip: "The published versions of the app: install a newer one on " + gwSparkName() + ", or go back to an earlier one." }
+    ] : []).concat(gwCanUpdate() && gwFolderUpdates() ? [
       { label: "Update this Spark…", icon: "upload", hint: gwUpdateWaiting() ? plural(gwUpdateHint().changes, "file") : null, onSelect: function () { gwUpdateOpen(null); },
         tip: "Shows what differs between this computer's copy of the app and " + gwSparkName() + ", then copies it and restarts the API there. The model stays loaded." }
     ] : []).concat(gwCanRestart() ? [
@@ -321,7 +324,8 @@
     items.push({ group: "Actions", label: "Keyboard shortcuts", icon: "keyboard", sub: "?", run: openShortcuts });
     if (state.mode === "gateway") {
       items.push({ group: "Actions", label: "Switch Spark…", icon: "spark", sub: gwSparkName(), run: gwSwitch });
-      if (gwCanUpdate()) items.push({ group: "Actions", label: "Update this Spark…", icon: "upload", sub: gwUpdateLabel() || gwSparkName(), run: function () { gwUpdateOpen(null); } });
+      if (gwHas("releases")) items.push({ group: "Actions", label: "Versions…", icon: "upload", sub: gwNewVersion() ? gwNewVersion() + " is out" : "install or go back", run: function () { gwVersionsOpen(null); } });
+      if (gwCanUpdate() && gwFolderUpdates()) items.push({ group: "Actions", label: "Update this Spark…", icon: "upload", sub: gwUpdateLabel() || gwSparkName(), run: function () { gwUpdateOpen(null); } });
       if (gwCanRestart()) items.push({ group: "Actions", label: "Restart this Spark…", icon: "power", sub: gwSparkName(), run: gwRestartOpen });
       items.push({ group: "Actions", label: "Sign out of this browser", icon: "signout", run: function () { signOut(); } });
     } else {

@@ -19,6 +19,8 @@ import json
 import os
 import re
 import signal
+import subprocess
+import sys
 import threading
 import time
 from http import cookies
@@ -27,7 +29,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional, Tuple
 from urllib.parse import urlsplit
 
-from . import __version__
+from . import __version__, install, releases
 from .core import TICKET_TTL, Gateway, is_approver_route
 from .store import SESSION_MAX_AGE, control_key, default_secret_store, home, write_private
 from .store import digest as store_digest
@@ -210,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path in ("/", "/index.html"):
             return self._page()
         if method == "GET" and path == "/healthz":
-            return self._json(200, {"ok": True, "service": "asaw-gateway", "version": __version__})
+            return self._json(200, {"ok": True, "service": "asaw-gateway", "version": __version__, "app": releases.version_of(install.source_root())})
         if path.startswith("/gateway/control/"):
             return self._control(method, path)
         if not (path.startswith("/gateway/") or path.startswith("/api/")):
@@ -264,6 +266,7 @@ class Handler(BaseHTTPRequestHandler):
                 gw.discover()                                          # the first look around starts with the first signed-in page
             if session:
                 gw.peek_if_due()                                       # is the connected Spark behind this computer's copy of the app? (reading only)
+                gw.releases_if_due()                                   # is there a new published version? (one question to GitHub, every six hours at most)
             return self._json(200, gw.public_state(bool(session)))
         if method != "POST":
             raise _Reply(405, "Method not allowed.")
@@ -356,8 +359,11 @@ class Handler(BaseHTTPRequestHandler):
             # Reads on the Spark, changes nothing. The answer lists what would change; it has to come back with /gateway/update/start.
             if not gw.allow("update-check", 20, 60):
                 raise _Reply(429, "Too many requests. Wait a minute.")
+            version = data.get("version")
+            if version is not None and not releases.valid(version):
+                raise _Reply(400, "That is not a version.")
             try:
-                return self._json(200, gw.update_check())
+                return self._json(200, gw.update_check(version))
             except ValueError as exc:
                 raise _Reply(400, str(exc))
         if path == "/gateway/update/start":
@@ -371,6 +377,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if path == "/gateway/update/seen":
             gw.update_seen()
+            return self._json(200, {"ok": True})
+        if path == "/gateway/releases":
+            # The versions that are known; with "refresh" GitHub is asked first.
+            if data.get("refresh") is True:
+                if not gw.allow("releases", 6, 60):
+                    raise _Reply(429, "GitHub was just asked. Wait a minute.")
+                return self._json(200, gw.releases_refresh())
+            return self._json(200, gw.versions(full=True))
+        if path == "/gateway/releases/auto":
+            gw.releases.set_auto(data.get("on") is True)
+            return self._json(200, {"ok": True, "auto": gw.releases.auto})
+        if path == "/gateway/releases/dashboard":
+            if not releases.valid(data.get("version")):
+                raise _Reply(400, "That is not a version.")
+            if not gw.allow("dashboard", 4, 300):
+                raise _Reply(429, "Too many requests. Wait a few minutes.")
+            try:
+                gw.dashboard_use(data["version"])
+            except ValueError as exc:
+                raise _Reply(400, str(exc))
             return self._json(200, {"ok": True})
         if path == "/gateway/login":
             if not gw.allow("login", 6, 60):
@@ -426,6 +452,19 @@ def serve(port: int = DEFAULT_PORT, root: Optional[Path] = None, announce: bool 
     except OSError as exc:
         print("The gateway could not listen on 127.0.0.1:%d (%s)." % (port, exc))
         return 1
+
+    def start_again(version: str) -> None:
+        """Hand over to the gateway of another version: a helper stops this one and starts that one on the same port."""
+        tree = gw.releases.folder(version)
+        if tree is None:
+            raise releases.ReleaseError("The files of version %s are not complete on this computer." % version)
+        here = str(Path(__file__).resolve().parents[2])
+        env = dict(os.environ, PYTHONPATH=here)                        # the helper is this version's code: it is known to work
+        with open(str(root / "gateway.out"), "a", encoding="utf-8") as out:
+            subprocess.Popen([sys.executable, "-m", "asaw.gateway", "restart", "--port", str(server.port), "--to", str(tree / "src")], env=env, cwd=str(root),
+                             stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+
+    gw.switcher = start_again
     write_private(runtime_path(root), json.dumps({"pid": os.getpid(), "port": server.port, "started": time.time()}) + "\n")
     threading.Thread(target=gw.watch, daemon=True, name="watch").start()
     if gw.sessions.count():

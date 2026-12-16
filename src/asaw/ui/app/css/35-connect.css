@@ -58,3 +58,9 @@
 .upd-files .upd-name { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--sp-2); min-width: 0; }
 .upd-files .upd-size { justify-self: end; white-space: nowrap; }
 @media (max-width: 30rem) { .upd-files > li { grid-template-columns: 1fr; row-gap: 0.125rem; } .upd-files .upd-size { justify-self: start; } }
+
+/* published versions: one row each, newest first */
+.vers { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.ver { display: flex; flex-direction: column; gap: 0.375rem; padding: var(--sp-3) 0; border-bottom: 1px solid var(--line); }
+.ver-head { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--sp-3); row-gap: 0.25rem; min-height: 1.75rem; }
+.ver-head > .btn { margin-left: auto; }

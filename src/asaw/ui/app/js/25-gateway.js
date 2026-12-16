@@ -73,6 +73,9 @@
     try { gw.info = await gwCall("/gateway/state"); gw.down = false; }
     catch (err) { gw.down = true; gw.downText = errText(err); }
     finally { gw.refreshing = false; }
+    const app = !gw.down && gw.info && gw.info.gateway ? gw.info.gateway.app : null;      // the gateway moved to another version: so must this page
+    if (app && gw.app && app !== gw.app) { location.reload(); return; }
+    if (app) gw.app = app;
     gwApply();
   }
   function gwSchedule() {
@@ -93,7 +96,7 @@
       if (!state.token) gwEnterApp();
       else if (gw.wasLost) { gw.wasLost = false; notify("ok", "Reconnected to " + gwSparkName() + "."); refreshSystem(); viewHook("reload"); }
       gwUpdateResult();                                              // an update that has just ended: say how, once
-      const hint = gwUpdateHint(), hintSig = hint ? [hint.spark, hint.available, hint.changes, hint.possible].join("|") : "";
+      const hint = gwUpdateHint(), hintSig = hint ? [hint.spark, hint.available, hint.changes, hint.possible, gwSparkVersion(), gwVersions().latest].join("|") : "";
       if (hintSig !== gw.hintSig) { gw.hintSig = hintSig; viewHook("onUpdateHint"); }
       renderChrome();
       gwSchedule();
@@ -167,7 +170,7 @@
       sub = "Gateway not reachable";
       sig += "|" + gw.downText;
       build = function () {
-        return [callout("bad", [h("p", null, h("strong", null, "The gateway on this computer stopped answering. ")), h("p", null, "Open the dashboard from the Sovereign AI Dashboard launcher, or run spark ai in a terminal. This page reconnects by itself.")])];
+        return [callout("bad", [h("p", null, h("strong", null, "The gateway on this computer stopped answering. ")), h("p", null, "Open the dashboard again the way you started it: with the launcher, or with ", code("./open-dashboard.command"), " in its folder. This page reconnects by itself.")])];
       };
     } else if (kind === "picker") {
       const scan = info.scan || {};
@@ -194,7 +197,7 @@
       build = gwRestarting;
     } else if (kind === "update") {
       const up = c.update || {};
-      sub = "Updating " + gwSparkName();
+      sub = up.version ? "Installing version " + up.version + " on " + gwSparkName() : "Updating " + gwSparkName();
       sig += "|" + JSON.stringify([up.current, up.note, (up.steps || []).length]);
       build = gwUpdating;
     } else if (kind === "install") {
@@ -212,7 +215,12 @@
       build = about ? gwNotInstalled : gwError;
     }
     els.connectSub.textContent = sub;
-    els.connectFoot.textContent = "Access keys stay in " + gwKeysPlace() + ". This page never receives them.";
+    const own = kind === "locked" || kind === "down" || !gwHas("releases") ? null : gwVersions().dashboard || {}, foot = own ? [own.version, own.behind, gwKeysPlace()].join("|") : "-" + gwKeysPlace();
+    if (els.connectFoot.getAttribute("data-sig") !== foot) {          // a dashboard that cannot connect can still be brought up to date
+      els.connectFoot.setAttribute("data-sig", foot);
+      swap(els.connectFoot, ["Access keys stay in " + gwKeysPlace() + ". This page never receives them.",
+        own ? [" Dashboard version " + (own.version || "unknown") + (own.behind ? ", " + gwVersions().latest + " is out" : "") + ". ", linkBtn(null, "Versions…", function () { gwVersionsOpen(null); })] : null]);
+    }
     const fresh = gw.kind !== kind;
     gw.kind = kind;
     if (kind !== "login") gw.loginFor = null;
@@ -231,7 +239,7 @@
     const out = [];
     if (gw.launchError) out.push(callout("warn", h("p", null, gw.launchError)));
     out.push(callout("info", [h("p", null, h("strong", null, "This browser is not signed in to the gateway on this computer.")),
-      h("p", null, "Open the dashboard with the Sovereign AI Dashboard launcher, or run ", code("spark ai"), " in a terminal. That signs this browser in by itself: no key or token is typed anywhere.")]));
+      h("p", null, "Open the dashboard with its launcher, or run ", code("./open-dashboard.command"), " in its folder. That signs this browser in by itself: no key or token is typed anywhere.")]));
     out.push(h("div", { class: "row" }, btn("Check again", function () { gwRefresh(); }, { icon: "refresh" })));
     return out;
   }
@@ -421,7 +429,7 @@
     if (id && gwHas("remote_dir")) out.push(gwPathField(ins, id));   // a gateway from before this could not be told another folder
     if (id && auto) out.push(gwSetupFields(ins, name));
     if (id && !can) out.push(callout("info", h("p", null, !gwHas("install")
-      ? ["Installing from here needs a newer gateway than the one running on this computer. Restart it: run ", code("spark ai-stop"), " in a terminal, then open the dashboard from the launcher again."]
+      ? ["Installing from here needs a newer gateway than the one running on this computer. Restart it: run ", code("./open-dashboard.command stop"), " in its folder, then open the dashboard from the launcher again."]
       : ["The app's files are not on this computer next to the gateway, so it cannot be installed from here. Copy the project folder to the Spark and run ", code("scripts/bootstrap.sh"), " there, then try again."])));
     const tryAgain = id ? btn("Try again", function () { gwConnect(id, gwPathTyped()); }, { icon: "refresh", id: "gw-retry", cls: can ? null : "primary", tip: "Looks for the app in this folder again." }) : null;
     const installBtn = id && can ? btn(auto ? "What it will do…" : failed ? "Install again…" : half ? "Finish installing…" : "Install on this Spark…", function (b) { gwInstallOpen(id, gwPathTyped(), b); },
@@ -629,6 +637,7 @@
     const c = gwConn(), s = c.spark || {};
     return [["Connected to", [h("strong", null, String(s.name || "?")), s.address ? " at " + s.address : "", s.product ? " · " + s.product : ""]],
       gwUpdateFact(),
+      gwDashboardFact(),
       ["Signed in", s.user ? "as " + s.user + " on the Spark, with a key kept on this computer" : null],
       ["API keys", "kept in " + gwKeysPlace() + "; this page never receives them"]];
   }

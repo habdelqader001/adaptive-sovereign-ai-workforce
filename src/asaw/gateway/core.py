@@ -35,8 +35,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from . import __version__, install, netscan, sshlink, update
-from .store import Registry, SecretStore, Sessions, write_private
+from . import __version__, install, netscan, releases, sshlink, update
+from .store import Registry, SecretStore, Sessions, read_json, write_private
 
 APPROVER_ROUTES = (
     re.compile(r"^/api/models/(?:stage|approve|activate|reject|evaluate)$"),
@@ -58,7 +58,7 @@ UPDATE_TIMEOUT = 8 * 60    # how long the gateway watches an update before it sa
 UPDATE_PIP_TIMEOUT = 25 * 60   # ...when the update also installs Python packages
 UPDATE_PEEK_EVERY = 600    # with a dashboard page open, the connected Spark is compared with this computer this often (seconds)
 UPDATE_SHOWN_FOR = 3600    # how long the outcome of the last update is offered to the dashboard
-FEATURES = ("install", "remote_dir", "auto_setup", "restart", "update")
+FEATURES = ("install", "remote_dir", "auto_setup", "restart", "update", "releases")
 
 
 def is_approver_route(path: str) -> bool:
@@ -120,7 +120,10 @@ class Gateway:
         self._hint: Dict[str, Any] = {}             # the connected Spark compared with this computer's copy of the app
         self._peeking = False
         self._stamp_at = 0.0
-        self._update_result: Optional[dict] = None  # how the last update ended, until the dashboard has shown it
+        kept = read_json(root / "last_update.json", None)
+        self._update_result: Optional[dict] = kept if isinstance(kept, dict) else None   # how the last update ended, until the dashboard has shown it
+        self.releases = releases.Releases(root)
+        self.switcher: Optional[Callable[[str], None]] = None     # starts the gateway again from another version (server.serve sets it)
 
     # ------------------------------------------------------------------ small helpers
     def _blank(self, auto: bool = True) -> Dict[str, Any]:
@@ -202,7 +205,8 @@ class Gateway:
     # ------------------------------------------------------------------ what the dashboard may see
     def public_state(self, authed: bool) -> Dict[str, Any]:
         base: Dict[str, Any] = {"gateway": {"version": __version__, "computer": platform.node().split(".")[0],
-                                             "keys_kept_in": self.secrets.kind, "features": list(FEATURES)}, "session": bool(authed)}
+                                             "keys_kept_in": self.secrets.kind, "features": list(FEATURES),
+                                             "app": releases.version_of(install.source_root())}, "session": bool(authed)}
         if not authed:
             return base
         with self._lock:
@@ -212,6 +216,7 @@ class Gateway:
             base["update"] = dict(self._hint) if live else None
             last = self._update_result
             base["last_update"] = dict(last) if last and time.time() - last.get("at", 0) < UPDATE_SHOWN_FOR else None
+        base["releases"] = self.versions()
         base["sparks"] = self.candidates()
         base["last"] = self.registry.last
         return base
@@ -1511,25 +1516,113 @@ class Gateway:
         threading.Thread(target=work, daemon=True, name="update-peek").start()
         return True
 
-    def update_check(self) -> Dict[str, Any]:
-        """Look at the connected Spark (reading only) and return everything an update would do there. Nothing is changed."""
-        spark_id, sp, target, address = self._connected()
+    # ---- published versions
+    def versions(self, full: bool = False) -> Dict[str, Any]:
+        """What the dashboard shows about versions. `full` adds the list with the notes."""
+        own = install.source_root()
+        known = self.releases.known()
+        with self._lock:
+            live = self.conn["state"] == "connected" and self._hint.get("spark") == (self.conn.get("spark") or {}).get("id")
+            build = self._hint.get("build_spark") if live else None
+        mine = releases.version_of(own)
+        latest = known[0]["version"] if known else None
+        working = releases.is_working_copy(own)
+        out = self.releases.summary()
+        out.update(latest=latest, spark={"version": self._release_of(build, known), "build": build},
+                   dashboard={"version": mine, "working_copy": working, "behind": bool(not working and own and releases.newer(latest, mine))})
+        if full:
+            out["items"] = known
+        return out
+
+    def _release_of(self, build: Optional[str], known: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
+        """The published version whose files are exactly these, or None."""
+        return next((item["version"] for item in (known if known is not None else self.releases.known()) if build and item["build"] == build), None)
+
+    def releases_if_due(self) -> bool:
+        """Called when a dashboard page asks for the state: ask GitHub for new versions when that was long ago. Never waits for it."""
+        if self._closing or not self.releases.due():
+            return False
+        threading.Thread(target=self.releases_refresh, daemon=True, name="releases").start()
+        return True
+
+    def releases_refresh(self) -> Dict[str, Any]:
+        self.releases.refresh()
+        state = self.releases.summary()
+        self.log("releases_checked", error=state["error"], refused=[item["version"] for item in state["refused"]])
+        return self.versions(full=True)
+
+    def dashboard_use(self, version: str) -> None:
+        """Move the dashboard on this computer to a newer published version. The gateway starts again from it."""
+        own = install.source_root()
+        if releases.is_working_copy(own):
+            raise ValueError("This dashboard runs from a working copy of the project (%s), which is not replaced. Update that folder itself." % own)
+        if not releases.newer(version, releases.version_of(own)):
+            raise ValueError("The dashboard on this computer already runs that version or a newer one.")
+        with self._lock:
+            if self.conn["state"] in ("installing", "updating", "restarting"):
+                raise ValueError("Something is under way on the Spark. Update the dashboard when it has finished.")
+        self._move_to(version)
+
+    def _move_to(self, version: str) -> None:
+        if self.switcher is None:
+            raise ValueError("This gateway cannot start itself again. Stop it and open the dashboard from the launcher.")
+        before = self.releases.current()
+        try:
+            self.releases.use(version)
+            self.switcher(version)
+        except (releases.ReleaseError, OSError) as exc:
+            if self.releases.current() != before:
+                self.releases.use(before, check=False)
+            self.log("dashboard_move_failed", version=version, error=str(exc), before=before)
+            raise ValueError(str(exc) if isinstance(exc, releases.ReleaseError) else "The dashboard could not be moved to version %s (%s)." % (version, type(exc).__name__))
+        self.log("dashboard_moved", version=version)
+
+    def _source(self, version: Optional[str]) -> Path:
+        """The files an update copies: a published version, or this computer's own copy of the app."""
+        if version is not None:
+            try:
+                return self.releases.ensure(version)
+            except releases.ReleaseError as exc:
+                raise ValueError(str(exc))
+            except OSError as exc:
+                raise ValueError("Version %s could not be kept on this computer (%s)." % (version, type(exc).__name__))
         root = install.source_root()
         if root is None:
             raise ValueError("The app's files are not on this computer next to the gateway, so a Spark cannot be updated from here.")
+        return root
+
+    def _plan_for(self, root: Path, sp: dict, address: str, seen: Dict[str, Any], version: Optional[str],
+                  local: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+        older = False
+        if version is not None:
+            there = self._release_of(update.build_id(seen["files"])) if seen.get("files") else None
+            older = releases.newer(there, version)
+        return update.build_plan(root, sp, address, self.remote_dir_of(sp), seen, local, release=version, older=older, follows=self._follows(version))
+
+    def _follows(self, version: Optional[str]) -> bool:
+        """Does the dashboard on this computer move to this version once a Spark runs it? Only forward, and never a working copy."""
+        own = install.source_root()
+        return bool(version and self.switcher and own and not releases.is_working_copy(own) and releases.newer(version, releases.version_of(own)))
+
+    def update_check(self, version: Optional[str] = None) -> Dict[str, Any]:
+        """Look at the connected Spark (reading only) and return everything an update would do there. Nothing is
+        changed on it. `version`: a published version instead of this computer's own copy."""
+        spark_id, sp, target, address = self._connected()
+        root = self._source(version)
         seen = self._look(sp, target)
-        plan = update.build_plan(root, sp, address, self.remote_dir_of(sp), seen)
+        plan = self._plan_for(root, sp, address, seen, version)
         token = secrets.token_urlsafe(24)
         with self._lock:
             now = time.time()
             self._plans = {k: v for k, v in self._plans.items() if v["expires"] > now}
             if len(self._plans) >= 16:
                 self._plans.clear()
-            self._plans[hashlib.sha256(token.encode()).hexdigest()] = {"kind": "update", "spark": spark_id, "digest": plan.pop("digest"), "expires": now + PLAN_TTL}
-        self._note_hint(spark_id, possible=bool(seen.get("deployment")), available=not plan["nothing"], changes=plan["put_count"] + plan["remove_count"],
-                        build_here=plan["build"]["here"], build_spark=plan["build"]["spark"], last=seen.get("last"))
+            self._plans[hashlib.sha256(token.encode()).hexdigest()] = {"kind": "update", "spark": spark_id, "digest": plan.pop("digest"), "expires": now + PLAN_TTL, "version": version}
+        if version is None:
+            self._note_hint(spark_id, possible=bool(seen.get("deployment")), available=not plan["nothing"], changes=plan["put_count"] + plan["remove_count"],
+                            build_here=plan["build"]["here"], build_spark=plan["build"]["spark"], last=seen.get("last"))
         plan.update(plan=token, expires_in=PLAN_TTL)
-        self.log("update_planned", spark=spark_id, files=plan["put_count"], removed=plan["remove_count"], blockers=len(plan["blockers"]))
+        self.log("update_planned", spark=spark_id, version=version, files=plan["put_count"], removed=plan["remove_count"], blockers=len(plan["blockers"]))
         return plan
 
     def update_start(self, token: str, force: bool = False) -> None:
@@ -1543,17 +1636,15 @@ class Gateway:
         stale = "That list of changes is no longer current. Open the update again to see it afresh."
         if not item or item.get("kind") != "update" or item["expires"] <= time.time() or item["spark"] != spark_id:
             raise ValueError(stale)
-        root = install.source_root()
-        if root is None:
-            raise ValueError("The app's files are no longer on this computer next to the gateway.")
-        remote_dir = self.remote_dir_of(sp)
+        version = item.get("version")
+        root = self._source(version)
         seen = self._look(sp, target)
         local = update.local_files(root)
-        plan = update.build_plan(root, sp, address, remote_dir, seen, local)
+        plan = self._plan_for(root, sp, address, seen, version, local)
         if plan["blockers"]:
             raise ValueError(" ".join(plan["blockers"]))
         if plan["nothing"]:
-            raise ValueError("Nothing differs any more: %s has the same files as this computer." % name)
+            raise ValueError("Nothing differs any more: %s has the same files as %s." % (name, "version %s" % version if version else "this computer"))
         if plan["digest"] != item["digest"]:
             raise ValueError("The files changed since that list was made, on this computer or on %s. Open the update again to see what would change now." % name)
         if plan["busy"] and not force:
@@ -1570,18 +1661,30 @@ class Gateway:
             self._update_result = None
             self.conn = self._blank(auto=False)
             self.conn.update(state="updating", step="update", spark={"id": spark_id, "name": name}, address=address, since=time.time(),
-                             message="Updating %s" % name,
+                             message=("Installing version %s on %s" % (version, name)) if version else "Updating %s" % name,
                              update={"id": update_id, "steps": steps, "current": "send", "note": "", "started": time.time(),
-                                     "files": len(diff["put"]), "removed": len(diff["remove"]), "size": plan["size"], "pip": plan["pip"]})
-        self.log("update_started", spark=spark_id, id=update_id, files=len(diff["put"]), removed=len(diff["remove"]), pip=plan["pip"],
+                                     "files": len(diff["put"]), "removed": len(diff["remove"]), "size": plan["size"], "pip": plan["pip"],
+                                     "version": version})
+        self.log("update_started", spark=spark_id, id=update_id, version=version, files=len(diff["put"]), removed=len(diff["remove"]), pip=plan["pip"],
                  forced=bool(force and plan["busy"]))
-        threading.Thread(target=self._update, args=(spark_id, gen, address, root, local, diff, update_id, bool(force), bool(plan["pip"])),
+        threading.Thread(target=self._update, args=(spark_id, gen, address, root, local, diff, update_id, bool(force), bool(plan["pip"]), version),
                          daemon=True, name="update").start()
 
     def update_seen(self) -> None:
         """The dashboard has shown how the last update ended."""
+        self._keep_result(None)
+
+    def _keep_result(self, result: Optional[Dict[str, Any]]) -> None:
+        """In a file as well: the gateway may start again from the new version before a page has shown it."""
         with self._lock:
-            self._update_result = None
+            self._update_result = result
+            try:
+                if result is None:
+                    (self.root / "last_update.json").unlink()
+                else:
+                    write_private(self.root / "last_update.json", json.dumps(result) + "\n")
+            except OSError:
+                pass
 
     def _update_show(self, gen: int, **fields: Any) -> None:
         with self._lock:
@@ -1592,7 +1695,7 @@ class Gateway:
             self.conn["update"] = shown
 
     def _update(self, spark_id: str, gen: int, address: str, root: Path, local: Dict[str, Dict[str, Any]], diff: Dict[str, Any],
-                update_id: str, force: bool, pip: bool) -> None:
+                update_id: str, force: bool, pip: bool, version: Optional[str] = None) -> None:
         sp = self.registry.get(spark_id) or {"id": spark_id}
         name = sp.get("name") or spark_id
         remote_dir = self.remote_dir_of(sp)
@@ -1617,19 +1720,25 @@ class Gateway:
             self.log("update_crashed", spark=spark_id, error="%s: %s" % (type(exc).__name__, exc))
             final = {"ok": False, "error": "The gateway hit an unexpected problem while updating (%s). See gateway.log." % type(exc).__name__, "unknown": True}
         ok = bool(final.get("ok"))
-        result = {"spark": spark_id, "name": name, "id": update_id, "at": time.time(), "ok": ok, "files": len(diff["put"]), "removed": len(diff["remove"]),
+        result = {"spark": spark_id, "name": name, "id": update_id, "version": version, "at": time.time(), "ok": ok, "files": len(diff["put"]), "removed": len(diff["remove"]),
                   "message": "" if ok else str(final.get("error") or "The update did not finish."), "output": [str(line)[:400] for line in (final.get("output") or [])][-30:],
                   "rolled_back": bool(final.get("rolled_back")), "changed": bool(final.get("changed")) if final.get("changed") is not None else None,
                   "api_running": final.get("api_running"), "unknown": bool(final.get("unknown")), "busy": list(final.get("busy") or []),
                   "build": diff["build_here"] if ok else None, "kept_in": "%s/var/updates/%s" % (remote_dir, update_id) if final.get("changed") or ok or final.get("rolled_back") else None}
         self.log("update_finished" if ok else "update_failed", spark=spark_id, id=update_id, rolled_back=result["rolled_back"], api_running=result["api_running"])
+        self._keep_result(result)
         with self._lock:
-            self._update_result = result
             self._hint = {}
             if gen != self._gen:
                 return
             self.conn.update(state="connecting", step="locate", update=None,
                              message=("%s was updated. Reconnecting" if ok else "Reconnecting to %s") % name)
+        if ok and version and self._follows(version):
+            try:                                                      # a Spark's new features are shown by the dashboard of that version
+                self._move_to(version)                                # the gateway starts again and connects to this Spark by itself
+                return
+            except ValueError:
+                pass                                                  # logged; the dashboard goes on as it is
         self._connect(spark_id, gen, False)
 
     def _follow_update(self, gen: int, target: sshlink.Target, remote_dir: str, update_id: str, name: str, timeout: float) -> Dict[str, Any]:

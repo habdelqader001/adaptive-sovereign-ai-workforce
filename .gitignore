@@ -30,3 +30,6 @@ reports/cookbooks/
 
 # what this repository's author kept about their own machines and screenshots of their dashboard
 reports/
+
+# made by scripts/make_release.py
+dist/

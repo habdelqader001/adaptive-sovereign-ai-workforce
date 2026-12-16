@@ -821,7 +821,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(self.call("POST", path, body)[0], 401, path)
             self.assertEqual(self.call("POST", path, body, cookie=self.cookie, page=False)[0], 403, path)
         status, state, _ = self.call("GET", "/gateway/state", cookie=self.cookie)
-        self.assertEqual(state["gateway"]["features"], ["install", "remote_dir", "auto_setup", "restart", "update"])
+        self.assertEqual(state["gateway"]["features"], ["install", "remote_dir", "auto_setup", "restart", "update", "releases"])
         self.assertIsNone(state["connection"]["install"])
         # a folder that is not a plain path is refused before anything is tried, in words a person can act on
         calls = []

@@ -4,6 +4,7 @@
     python3 -m asaw.gateway start      start it in the background without opening a browser
     python3 -m asaw.gateway status     what it is connected to and which browsers are signed in
     python3 -m asaw.gateway stop       stop it
+    python3 -m asaw.gateway restart    stop it and start it again; signed-in browsers stay signed in
     python3 -m asaw.gateway doctor     check, without touching any key, that a first connection will work
     python3 -m asaw.gateway url        print a one-time sign-in link for another browser
     python3 -m asaw.gateway forget ID  remove a Spark's saved keys from this computer
@@ -22,7 +23,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Optional, Tuple
 
-from . import netscan
+from . import netscan, releases
 from .core import Gateway
 from .server import DEFAULT_PORT, runtime_path, serve
 from .store import control_key, default_secret_store, home, read_json
@@ -58,10 +59,32 @@ def _running(root: Path, port: Optional[int]) -> Optional[int]:
     return None
 
 
-def _start_background(root: Path, port: int) -> Optional[int]:
-    src = str(Path(__file__).resolve().parents[2])
+SRC = Path(__file__).resolve().parents[2]
+
+
+def _hand_over(root: Path, argv: list) -> None:
+    """When the dashboard was moved to a published version that is newer than this folder, go on as that one.
+    Its files are checked against the signed list first; if they are not right, this folder's code runs."""
+    if os.environ.get("ASAW_GATEWAY_HANDED"):
+        return
+    better = releases.Releases(root).better_than(SRC.parent)
+    if better is None:
+        return
+    env = dict(os.environ, PYTHONPATH=str(better / "src"), ASAW_GATEWAY_HANDED="1")
+    os.chdir(str(root))                                       # "python3 -m" looks in the current folder first
+    sys.stdout.flush()
+    os.execve(sys.executable, [sys.executable, "-m", "asaw.gateway"] + argv, env)
+
+
+def _outdated(port: int) -> bool:
+    """Does an older version than this one run? (A new copy was downloaded while the old gateway kept running.)"""
+    _, data = _call(port, "GET", "/healthz", timeout=2)
+    return isinstance(data, dict) and "app" in data and releases.newer(releases.version_of(SRC.parent), data.get("app"))
+
+
+def _start_background(root: Path, port: int, src: Optional[str] = None) -> Optional[int]:
     env = dict(os.environ)
-    env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONPATH"] = src or str(SRC)
     log = open(str(root / "gateway.out"), "a", encoding="utf-8")
     try:
         os.chmod(str(root / "gateway.out"), 0o600)
@@ -69,7 +92,7 @@ def _start_background(root: Path, port: int) -> Optional[int]:
                          stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     finally:
         log.close()
-    for _ in range(40):
+    for _ in range(100):
         time.sleep(0.15)
         found = _running(root, port)
         if found:
@@ -87,6 +110,8 @@ def _launch_url(root: Path, port: int) -> Optional[str]:
 def cmd_open(args: argparse.Namespace) -> int:
     root = home()
     port = _running(root, args.port)
+    if port and _outdated(port) and _stop(root, port):
+        args.port, port = port, None
     if not port:
         port = _start_background(root, args.port or DEFAULT_PORT)
         if not port:
@@ -105,7 +130,7 @@ def cmd_open(args: argparse.Namespace) -> int:
         print("It is open in your browser and signed in. You can close this window; the gateway keeps running in the background.")
     else:
         print("Open this link within two minutes to sign in (it works once):\n  " + url)
-    print("Stop it with:  spark ai-stop")
+    print("Stop it with:  ./open-dashboard.command stop")
     return 0
 
 
@@ -159,20 +184,47 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _stop(root: Path, port: int) -> bool:
+    _call(port, "POST", "/gateway/control/stop", control_key(root))
+    for _ in range(50):
+        if not _running(root, port):
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def cmd_stop(args: argparse.Namespace) -> int:
     root = home()
     port = _running(root, args.port)
     if not port:
         print("The gateway is not running.")
         return 0
-    status, _ = _call(port, "POST", "/gateway/control/stop", control_key(root))
-    for _ in range(30):
-        if not _running(root, port):
-            print("Gateway stopped.")
-            return 0
-        time.sleep(0.2)
-    print("The gateway did not stop (status %s)." % status)
+    if _stop(root, port):
+        print("Gateway stopped.")
+        return 0
+    print("The gateway did not stop.")
     return 1
+
+
+def cmd_restart(args: argparse.Namespace) -> int:
+    """Stop the gateway and start it again. With --to (the gateway moving itself to another version) the code in that
+    folder takes its place; when it does not start, this version runs again and stays the chosen one."""
+    root = home()
+    port = _running(root, args.port)
+    if port:
+        time.sleep(0.5)                                       # the answer to the page that asked for this goes out first
+        if not _stop(root, port):
+            print("The gateway did not stop.")
+            return 1
+    port = port or args.port or DEFAULT_PORT
+    found = _start_background(root, port, src=args.to)
+    if not found and args.to:
+        print("The gateway in %s did not start; this version runs again." % args.to)
+        kept = releases.Releases(root)
+        kept.use(releases.version_of(SRC.parent) if kept.dir.resolve() in SRC.parents else None, check=False)
+        found = _start_background(root, port)
+    print("Gateway started on http://localhost:%d." % found if found else "The gateway did not start. See %s." % (root / "gateway.out"))
+    return 0 if found else 1
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -214,7 +266,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 def cmd_forget(args: argparse.Namespace) -> int:
     root = home()
     if _running(root, args.port):
-        print("Stop the gateway first (spark ai-stop), or use Forget in the dashboard.")
+        print("Stop the gateway first (./open-dashboard.command stop), or use Forget in the dashboard.")
         return 1
     gw = Gateway(root, default_secret_store(root))
     match = [sid for sid, sp in gw.registry.sparks().items() if args.spark in (sid, sp.get("name"))]
@@ -240,6 +292,8 @@ def main(argv: Optional[list] = None) -> int:
     sub.add_parser("status", parents=[common], help="show what the gateway is connected to")
     sub.add_parser("stop", parents=[common], help="stop the gateway")
     sub.add_parser("doctor", parents=[common], help="check that a first connection will work, without touching any key")
+    again = sub.add_parser("restart", parents=[common], help="stop the gateway and start it again")
+    again.add_argument("--to", help=argparse.SUPPRESS)
     forget = sub.add_parser("forget", parents=[common], help="remove a Spark's saved keys from this computer")
     forget.add_argument("spark")
     args = parser.parse_args(argv)
@@ -247,10 +301,12 @@ def main(argv: Optional[list] = None) -> int:
     if args.port is None and env_port and env_port.isdigit():
         args.port = int(env_port)
     command = args.command or "open"
+    if command in ("open", "url", "start", "serve") or (command == "restart" and not args.to):
+        _hand_over(home(), list(sys.argv[1:] if argv is None else argv))
     if command in ("open", "url"):
         args.print_only = command == "url"
         return cmd_open(args)
-    return {"start": cmd_start, "serve": cmd_serve, "status": cmd_status, "stop": cmd_stop, "doctor": cmd_doctor, "forget": cmd_forget}[command](args)
+    return {"start": cmd_start, "serve": cmd_serve, "status": cmd_status, "stop": cmd_stop, "restart": cmd_restart, "doctor": cmd_doctor, "forget": cmd_forget}[command](args)
 
 
 if __name__ == "__main__":

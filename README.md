@@ -13,6 +13,78 @@ has passed live tests.
 Each deployment keeps its own record of what was installed and measured under `reports/` on that machine
 (not part of this repository).
 
+## Get started
+
+You need four things:
+
+1. a Mac to host the dashboard on;
+2. a DGX Spark that is switched on and on the same Wi-Fi or network;
+3. SSH enabled on the Spark (on the Spark: `sudo systemctl enable --now ssh`);
+4. your user name and password on the Spark.
+
+In Terminal on the Mac, download the dashboard and open it:
+
+```bash
+curl -fsSL https://github.com/habdelqader001/adaptive-sovereign-ai-workforce/releases/latest/download/dashboard.tar.gz | tar xz
+./sovereign-ai-dashboard/open-dashboard.command
+```
+
+Your browser opens. Choose your Spark, sign in with your user name and password there, and leave
+"Set up the AI Workforce on it if it is not there" ticked. The dashboard does the rest: it installs
+the app on the Spark, creates and keeps the keys, and connects. You never handle a token, a key or a
+GitHub account.
+
+Good to know:
+
+- **The first setup needs an administrator account on the Spark** (the one you made when you first
+  switched it on is one) **and internet on the Spark**, for Python packages and a container image. The
+  AI model is a separate download of about 37 GB; tick its box at the sign-in, or get it later.
+- **To open the dashboard again**, run `./sovereign-ai-dashboard/open-dashboard.command` or
+  double-click that file. Add `stop` to stop it, or `status` to see what it is connected to.
+- **If macOS offers to install the Command Line Tools**, accept and open the dashboard again
+  afterwards. They contain the Python that the dashboard needs.
+- **New versions** are shown in the dashboard; see [Versions](#versions).
+
+The rest of this page is reference.
+
+## Versions
+
+**Versions…** (gear menu, command palette, Spark health, and the Overview when a newer one is out)
+lists the published versions with what changed in each. **Install…** puts one on the connected Spark;
+**Go back to this…** returns to an earlier one. If the version is newer than the dashboard on your
+computer, the dashboard moves to it as well and the page reloads by itself.
+
+- **You confirm every change.** The dialog shows each file that would change and what is running. The
+  Spark then keeps a copy of the old files, checks that the new version starts, and puts the old files
+  back if it does not (the steps are those of [an update](#dashboard-from-your-laptop)).
+- **Only signed versions are accepted.** The dashboard carries the publisher's public key
+  (`src/asaw/gateway/release_signers`). It checks the signature of each version and the SHA-256 of every
+  file, before it offers a version and again before it copies one. Someone who could change this
+  repository's releases still could not put code on your Spark. Your very first download is not covered by
+  this: there you rely on GitHub and HTTPS.
+- **The Spark never contacts GitHub.** Your computer downloads the version and sends it over SSH.
+- **What GitHub sees** is an ordinary download request from your computer, with nothing about you or
+  your Spark in it. The check runs every six hours while the dashboard is open. Untick "Look for new
+  versions by itself" to ask only when you choose Check now.
+- **Going back does not change the Spark's data.** The database stays as it is, so an older version may
+  not show what a newer one stored. The dashboard on your computer stays at the newer version.
+- **A dashboard that runs from a git clone** is treated as somebody's working copy. It is never
+  replaced, and **Update this Spark…** sends that folder to the Spark.
+
+### Publishing a version
+
+For whoever maintains this repository:
+
+```bash
+scripts/make_release.py keygen     # once: the signing key, in ~/.config/asaw-release (keep a copy somewhere safe)
+# raise VERSION in src/asaw/version.py, add its points to CHANGELOG.md, commit, push, wait for the tests on GitHub
+scripts/make_release.py publish    # builds from the commit, signs, checks, asks, then creates the release
+```
+
+Dashboards accept only versions signed with that key. If it is lost, existing users have to download the
+dashboard again. To replace it, publish a version signed with the old key whose `release_signers` also
+lists the new one.
+
 ## Quick start (on the Spark)
 
 ```bash
@@ -48,7 +120,7 @@ Everything binds to loopback on the Spark. A small **local gateway** on your own
 rest, so there is no tunnel to open and no token to copy:
 
 ```bash
-PYTHONPATH=src python3 -m asaw.gateway        # or double-click "Sovereign AI Dashboard", or run: spark ai
+./open-dashboard.command        # or: PYTHONPATH=src python3 -m asaw.gateway
 ```
 
 It needs nothing installed (standard-library Python 3.9 or later) and does this:
@@ -66,7 +138,7 @@ It needs nothing installed (standard-library Python 3.9 or later) and does this:
    tunnel itself and adds the keys to each request on the way to the Spark. The browser gets a
    session cookie that page scripts cannot read. No key is ever in the page, its storage or its
    address.
-4. **Starts the system if the Spark was restarted**, as `spark ai` always did, and shows the
+4. **Starts the system if the Spark was restarted** and shows the
    progress.
 5. **Keeps you signed in.** The browser stays signed in for up to 30 days (7 days unused), across
    restarts of the gateway; a dropped connection is found again and reopened by itself.
@@ -132,9 +204,10 @@ Each installation leaves lines in `~/.config/sovereign-ai-gateway/gateway.log` (
 from which browser, started, the administrator actions taken, finished or failed at which step).
 The password never appears there.
 
-**Updating a Spark from the dashboard.** After the app was installed, changes made in the project
-folder on this computer reach a Spark with **Update this Spark…** (gear menu, command palette,
-Spark health, and the Overview when the two differ). Nothing is copied before you confirm.
+**Updating a Spark from a working copy.** Where the dashboard runs from a git clone, changes made in
+that folder reach a Spark with **Update this Spark…** (gear menu, command palette, Spark health, and
+the Overview when the two differ). Nothing is copied before you confirm. Everybody else installs
+published versions, which go through the same steps: see [Versions](#versions).
 
 - **What is compared.** The same files an installation copies (the code, settings, scripts, tests
   and built-in examples), file by file, by content. Never `.env`, `var/`, `logs/`, `.venv/`,
@@ -174,11 +247,12 @@ token. Each still opens its dialog, says what it does and has to be confirmed; t
 the approver key to that one confirmed request only.
 
 ```bash
-python3 -m asaw.gateway status      # what it is connected to, which browsers are signed in   (spark ai-status)
+python3 -m asaw.gateway status      # what it is connected to, which browsers are signed in
 python3 -m asaw.gateway start       # start it in the background without opening a browser
-python3 -m asaw.gateway doctor      # will a first connection work? touches no key   (spark ai-doctor)
+python3 -m asaw.gateway doctor      # will a first connection work? touches no key
 python3 -m asaw.gateway url         # a one-time sign-in link for another browser
-python3 -m asaw.gateway stop        # stop it                           (spark ai-stop)
+python3 -m asaw.gateway stop        # stop it
+python3 -m asaw.gateway restart     # stop it and start it again; browsers stay signed in
 python3 -m asaw.gateway forget ID   # remove a Spark's saved keys from this computer
 ```
 
@@ -186,7 +260,7 @@ The gateway listens on `http://localhost:8780`, on this computer only, and keeps
 `~/.config/sovereign-ai-gateway` (mode 700; no API key is stored there).
 
 **Without the gateway** the dashboard still works the direct way: open a tunnel
-(`ssh -N -L 8700:127.0.0.1:8700 my-spark`, or `spark ai-tunnel`), open `http://localhost:8700/`
+(`ssh -N -L 8700:127.0.0.1:8700 my-spark`), open `http://localhost:8700/`
 and paste the API token (`grep ASAW_API_TOKEN .env` on the Spark). The page then asks for the
 approver token in each approver dialog, as before.
 
@@ -204,7 +278,7 @@ in it) can be bookmarked: `#overview`, `#workspace`, `#runs`, `#approvals`, `#mo
 | Discovery & evaluation | Where each candidate stands on the promotion path, with its review flags; scout scans. |
 | Cookbooks & profiles | Sources with provenance, the compiled prompt per agent role, conventions, validation tests, versions and their differences. |
 | Benchmarks & routing | Runs and trends, the measurements the router weighs, recent routing decisions, promotion advice. |
-| Spark health | Memory, endpoint, GPU power and connection figures (each marked measured, estimate or configured), background tasks, read-only configuration. **Load** and **Unload** for the model; behind the gateway also whether the app on the Spark matches this computer's copy, and **Update this Spark…**. |
+| Spark health | Memory, endpoint, GPU power and connection figures (each marked measured, estimate or configured), background tasks, read-only configuration. **Load** and **Unload** for the model; behind the gateway also whether the app on the Spark matches this computer's copy, **Versions…** and **Update this Spark…**. |
 
 `Cmd/Ctrl + K` searches views, models, runs and commands; `?` lists the keyboard shortcuts. The gear
 menu switches between dark and light and sets how often the status is refreshed: each refresh makes
@@ -754,7 +828,7 @@ at once). It stores nothing and changes nothing in the registry.
 .venv/bin/python -m pytest tests/unit                 # no model or network needed
 .venv/bin/python -m pytest tests/integration -rs      # real sandbox + live endpoint; skips are reported with a reason
 ASAW_RUN_E2E=1 .venv/bin/python -m pytest tests/integration -k end_to_end   # two multi-minute jobs on the model
-PYTHONPATH=src python3 -m unittest tests.unit.test_gateway tests.unit.test_gateway_update   # the local gateway and its updater, on the laptop itself (no packages needed)
+PYTHONPATH=src python3 -m unittest tests.unit.test_gateway tests.unit.test_gateway_update tests.unit.test_gateway_releases   # the local gateway and its updater, on the laptop itself (no packages needed)
 ```
 
 The two end-to-end jobs are the built-in example and a job over a Word file, a workbook, an archive

@@ -58,7 +58,9 @@
         ["Jobs queued or running", isNum(s.jobs_running) ? linkBtn(null, String(s.jobs_running), function () { go("runs"); }) : null],
         ["Pending approvals", isNum(s.pending_approvals) ? linkBtn(null, String(s.pending_approvals), function () { go("approvals"); }) : null]])),
       state.mode === "gateway" ? h("div", { class: "row wrap" }, btn("Switch Spark…", gwSwitch, { cls: "sm", icon: "spark", id: "health-switch" }),
-        gwUpdateButton("health-update", gwUpdateWaiting()),
+        gwHas("releases") ? btn("Versions…", function (b) { gwVersionsOpen(b); }, { cls: "sm" + (gwNewVersion() ? " primary" : ""), icon: "upload", id: "health-versions",
+          tip: "The published versions of the app: install a newer one on this Spark, or go back to an earlier one." }) : null,
+        gwFolderUpdates() ? gwUpdateButton("health-update", gwUpdateWaiting()) : null,
         gwCanRestart() ? btn("Restart this Spark…", function () { gwRestartOpen(); }, { cls: "sm", icon: "power", id: "health-restart",
           tip: "Restarts the Spark with your password on it, then starts the AI Workforce again and reconnects." }) : null) : null);
 
