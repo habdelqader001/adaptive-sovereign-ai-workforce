@@ -1002,9 +1002,11 @@ class StandInSpark:
         front.mkdir()
         (front / "ssh").write_text(STAND_IN_SSH)
         os.chmod(str(front / "ssh"), 0o755)
-        before = {key: os.environ.get(key) for key in ("PATH", "ASAW_TEST_SPARK")}
+        before = {key: os.environ.get(key) for key in ("PATH", "ASAW_TEST_SPARK", "PYTHONDONTWRITEBYTECODE")}
         os.environ["PATH"] = str(front) + os.pathsep + (before["PATH"] or "")
         os.environ["ASAW_TEST_SPARK"] = str(self.root)
+        if sys.pycache_prefix:                                       # Apple's Python keeps compiled code in ~/Library, here the made-up Spark's home
+            os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
         case.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in before.items()])
         self.target = sshlink.Target("10.0.0.9", "tester", 22, None, ["/dev/null"], "spark-new")
 
