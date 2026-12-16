@@ -611,6 +611,7 @@ class ServerTests(unittest.TestCase):
         self.upstream = ThreadingHTTPServer(("127.0.0.1", 0), _Upstream)
         self.gw = core.Gateway(self.root, store.MemoryStore(), sleep=lambda s: None)
         self.gw.scan["finished"] = time.time()                      # no look around the network from a unit test
+        self.gw.releases.set_auto(False)                            # ...and no question to GitHub
         self.server = GatewayServer(0, self.gw, "control-secret")
         index = self.root / "index.html"
         index.write_text("<!doctype html><title>dashboard</title>")

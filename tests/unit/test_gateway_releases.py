@@ -392,8 +392,10 @@ class ReleaseRoutesTests(unittest.TestCase):
         self.assertNotIn("releases", self.call("GET", "/gateway/state")[1])
         status, answer, _ = self.call("POST", "/gateway/releases", {}, cookie=self.cookie)
         self.assertEqual((status, answer["items"]), (200, []))
-        self.assertEqual(self.call("POST", "/gateway/releases/auto", {"on": False}, cookie=self.cookie)[1]["auto"], False)
-        self.assertFalse(self.gw.releases.auto)
+        self.gw.releases.due = lambda: False
+        for on in (True, False):
+            self.assertEqual(self.call("POST", "/gateway/releases/auto", {"on": on}, cookie=self.cookie)[1]["auto"], on)
+            self.assertEqual(self.gw.releases.auto, on)
         for path in ("/gateway/update/check", "/gateway/releases/dashboard"):
             for version in ("../x", "1", 5, ["0.2.0"], {}):
                 self.assertEqual(self.call("POST", path, {"version": version}, cookie=self.cookie)[0], 400, (path, version))
