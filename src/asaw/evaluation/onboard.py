@@ -275,10 +275,11 @@ def _search(model_id: str, stop: threading.Event, rec: dict[str, Any], page: str
             config = json.loads(config or "{}")
         except ValueError:
             config = {}
-        mgr, usable = ModelManager(), []
+        mgr, usable, refused = ModelManager(), [], ""
         for source in result["sources"]:
-            recipe, _perf, _why = found_recipes.as_recipe(source, model_id, float(row["size_gb"] or 0), config)
+            recipe, _perf, not_usable = found_recipes.as_recipe(source, model_id, float(row["size_gb"] or 0), config)
             if recipe is None:
+                refused = refused or not_usable
                 continue
             image = recipe["runtime"]["image"]
             usable.append(source | {"image": {"name": image, "present": mgr.image_digest(image) is not None}, "command": recipe["serve"]["command"].replace(" --host 0.0.0.0 --port 8000", "")})   # it gets no network
@@ -286,7 +287,7 @@ def _search(model_id: str, stop: threading.Event, rec: dict[str, Any], page: str
         rec["facts"]["unreachable"], rec["facts"]["pages_read"] = result["unreachable"], result["read"]
         missed = (" Not reached: %s." % ", ".join(result["unreachable"])) if result["unreachable"] else ""
         if not usable:
-            why = ("Sources were found, but no official container is known that can run this kind of model on a DGX Spark."
+            why = ("Sources were found, but none can be used. " + refused
                    if result["sources"] else "None of the %d pages that were read shows how to run exactly this model." % result["read"])
             raise StepFailed(why + missed)
         _step(rec, "search", "done", "%d source%s found in %d pages.%s" % (len(usable), "" if len(usable) == 1 else "s", result["read"], missed))

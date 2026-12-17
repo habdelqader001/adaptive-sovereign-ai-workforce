@@ -537,6 +537,8 @@ def as_recipe(source: dict[str, Any], model_id: str, weights_gb: float, config: 
     if image is None:
         return None, None, "No official container is known that can run this kind of model on a DGX Spark."
     plan = memory_plan(weights_gb * 1e9 / 2 ** 30, config, options)
+    if plan["share"] <= 0:
+        return None, None, "This machine has no memory left for a model once the app's reserves are kept free."
     if options.get("--tool-call-parser"):
         options["--enable-auto-tool-choice"] = True
     options.setdefault("--max-num-seqs", str(SEQUENCES))

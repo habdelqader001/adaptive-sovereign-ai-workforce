@@ -39,6 +39,13 @@ class Web:
     get_json = Fetcher.get_json
 
 
+@pytest.fixture(autouse=True)
+def a_sparks_memory(monkeypatch):
+    """The memory of a DGX Spark, whatever machine the tests run on."""
+    from asaw.inference import resources
+    monkeypatch.setattr(resources, "meminfo", lambda: {"MemTotal": 121.7, "MemAvailable": 110.0})
+
+
 def settings_of(text, model=MODEL):
     return [fr.keep_known(c["flags"])[0] for c in fr.commands(text, model)]
 
@@ -197,6 +204,14 @@ def test_memory_is_shared_so_that_the_context_fits():
     big = fr.memory_plan(80.0, {"num_hidden_layers": 80, "num_attention_heads": 64, "num_key_value_heads": 64, "head_dim": 128, "max_position_embeddings": 1_000_000}, {}, 121.7)
     assert big["share"] <= 0.84 and 0 < big["max_model_len"] < 1_000_000 and big["max_model_len"] % 1024 == 0
     assert fr.memory_plan(10.0, {}, {}, 121.7)["max_model_len"] is None
+
+
+def test_a_machine_without_room_for_a_model_is_told_so(images, monkeypatch):
+    from asaw.inference import resources
+    for total in (8.0, 15.6, 20.0):
+        monkeypatch.setattr(resources, "meminfo", lambda total=total: {"MemTotal": total})
+        recipe, perf, why = fr.as_recipe(source_of(f"vllm serve {MODEL} --tool-call-parser hermes"), MODEL, 13.8, CONFIG)
+        assert recipe is None and perf is None and "no memory left" in why
 
 
 def test_weights_kept_twice_are_downloaded_once():
