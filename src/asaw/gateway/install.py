@@ -100,7 +100,7 @@ def bootstrap_facts(root: Path) -> Dict[str, Any]:
     needs = re.search(r'requires-python\s*=\s*">=\s*(\d+)\.(\d+)', project)
     wanted = "".join(found.group(1) for found in (re.search(r"^dependencies\s*=\s*\[(.*?)\]", project, re.S | re.M),
                                                   re.search(r"^dev\s*=\s*\[(.*?)\]", project, re.S | re.M)) if found)   # bootstrap installs ".[dev]"
-    packages = [re.split(r"[<>=!~\[ ]", name, 1)[0] for name in re.findall(r'"([^"]+)"', wanted)]
+    packages = [re.split(r"[<>=!~\[ ]", name, maxsplit=1)[0] for name in re.findall(r'"([^"]+)"', wanted)]
     return {"steps": steps, "baseline": baseline.group(1) if baseline else "",
             "python": (int(needs.group(1)), int(needs.group(2))) if needs else (3, 12), "packages": packages,
             "sudo": bool(re.search(r"^\s*sudo\s", script, re.M))}

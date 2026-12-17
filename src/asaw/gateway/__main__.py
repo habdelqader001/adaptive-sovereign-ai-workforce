@@ -130,7 +130,8 @@ def cmd_open(args: argparse.Namespace) -> int:
         print("It is open in your browser and signed in. You can close this window; the gateway keeps running in the background.")
     else:
         print("Open this link within two minutes to sign in (it works once):\n  " + url)
-    print("Stop it with:  ./open-dashboard.command stop")
+    if not os.environ.get("ASAW_GATEWAY_APP"):                  # the Mac app has a menu for that
+        print("Stop it with:  ./open-dashboard.command stop")
     return 0
 
 

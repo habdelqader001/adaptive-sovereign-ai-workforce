@@ -85,6 +85,35 @@ Dashboards accept only versions signed with that key. If it is lost, existing us
 dashboard again. To replace it, publish a version signed with the old key whose `release_signers` also
 lists the new one.
 
+### The Mac app
+
+The dashboard can also be an ordinary Mac app: drag it to Applications, double-click it, and the
+dashboard opens in the browser. Python is inside, so nothing has to be installed first. An icon in the
+menu bar shows which Spark is connected and has Open Dashboard and Quit; quitting stops the gateway it
+started, and work on the Spark goes on. It runs on macOS 13 or later, on Apple silicon and Intel. The first
+time, macOS asks whether it may find devices on the local network: without that it cannot reach a Spark.
+
+Nothing inside the app ever changes. Newer versions of the dashboard come as before, through
+**Versions…**, and are kept in the gateway's private folder.
+
+```bash
+scripts/build_mac_app.py --no-dmg                                              # build it and try it on this Mac
+packaging/mac/check_app.py "dist/v0.4.0/Sovereign AI Workforce.app"            # start it, look, quit it
+```
+
+For other people it must be signed with a *Developer ID Application* certificate (Apple Developer Program)
+and checked by Apple, or macOS refuses to open it. GitHub does that and makes the disk image
+(`.github/workflows/mac-app.yml` lists the secrets it needs):
+
+```bash
+gh workflow run mac-app.yml -f signed=true                                     # after the commit was pushed
+scripts/make_release.py publish                                                # adds that image to the release
+```
+
+Before it is published, the image is compared with the signed list of the version. Do not make it on a
+company's Mac: data protection software there may encrypt what is copied onto a disk image
+(`build_mac_app.py` notices that and stops).
+
 ## Quick start (on the Spark)
 
 ```bash

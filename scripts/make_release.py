@@ -7,7 +7,8 @@
 
 The version is the one in src/asaw/version.py and its notes are the points under "## <version>" in
 CHANGELOG.md. Only committed files are taken. `publish` also wants the commit to be on GitHub with
-its tests passed there.
+its tests passed there. When GitHub has made the signed Mac app of that commit (the workflow "mac
+app", started with "signed"), the release gets that too; without it, it has no Mac app.
 
 The signing key is what makes a Spark accept a version, so it never belongs in the repository, on a
 Spark or in GitHub's settings. It is kept in ~/.config/asaw-release/signing_key (or where
@@ -39,6 +40,7 @@ KEY = Path(os.environ.get("ASAW_RELEASE_KEY") or Path.home() / ".config" / "asaw
 DASHBOARD = "dashboard.tar.gz"                                 # what a new user downloads: the whole project
 DASHBOARD_FOLDER = "sovereign-ai-dashboard"
 WORKFLOW = "tests.yml"
+MAC_WORKFLOW, MAC_ARTIFACT, MAC_APP = "mac-app.yml", "mac-app-signed", "Sovereign-AI-Workforce.dmg"
 
 
 class Stop(Exception):
@@ -125,6 +127,35 @@ def build(root: Path, out: Path, key: Path, signers: Optional[Path] = None) -> D
     return doc
 
 
+def mac_app(root: Path, out: Path, doc: Dict[str, object]) -> Optional[Path]:
+    """The disk image of the Mac app that GitHub made from this very commit, when Apple has checked it and the
+    dashboard in it is the one that was signed here. None when there is none."""
+    runs = json.loads(run(["gh", "run", "list", "--repo", releases.REPOSITORY, "--commit", str(doc["commit"]), "--workflow", MAC_WORKFLOW,
+                           "--event", "workflow_dispatch", "--status", "success", "--json", "databaseId"], root))
+    for item in runs:
+        place = out / "mac"
+        shutil.rmtree(str(place), ignore_errors=True)
+        try:
+            run(["gh", "run", "download", str(item["databaseId"]), "--repo", releases.REPOSITORY, "--name", MAC_ARTIFACT, "--dir", str(place)], root)
+        except Stop:
+            continue                                           # that run made a test image
+        check_mac_app(place / MAC_APP, doc, root)
+        return place / MAC_APP
+    return None
+
+
+def check_mac_app(dmg: Path, doc: Dict[str, object], root: Path) -> None:
+    run(["xcrun", "stapler", "validate", str(dmg)], root)
+    with tempfile.TemporaryDirectory(prefix="asaw-look-") as look:
+        run(["hdiutil", "attach", str(dmg), "-readonly", "-nobrowse", "-noautoopen", "-quiet", "-mountpoint", look], root)
+        try:
+            wrong = releases.differs(Path(look) / "Sovereign AI Workforce.app" / "Contents" / "Resources" / "app", doc)       # type: ignore[arg-type]
+        finally:
+            run(["hdiutil", "detach", look, "-quiet"], root)
+    if wrong:
+        raise Stop("The Mac app does not hold the files of this version (%s). Nothing was published." % wrong)
+
+
 def publish(root: Path, out: Path, doc: Dict[str, object], yes: bool) -> None:
     version, commit = str(doc["version"]), str(doc["commit"])
     tag = "v" + version
@@ -137,12 +168,14 @@ def publish(root: Path, out: Path, doc: Dict[str, object], yes: bool) -> None:
     print("Publish %s (commit %s) at https://github.com/%s/releases:" % (tag, commit[:7], releases.REPOSITORY))
     for note in doc["notes"]:                                  # type: ignore[attr-defined]
         print("  - " + note)
+    image = mac_app(root, out, doc)
+    print("With the Mac app." if image else "Without a Mac app: GitHub has made no signed one from this commit (gh workflow run %s -f signed=true)." % MAC_WORKFLOW)
     if not yes and input("Type the version to publish it: ").strip() != version:
         raise Stop("Nothing was published.")
     notes = out / "notes.md"
     notes.write_text("".join("- %s\n" % note for note in doc["notes"]), encoding="utf-8")       # type: ignore[attr-defined]
     print(run(["gh", "release", "create", tag, "--repo", releases.REPOSITORY, "--target", commit, "--title", tag, "--notes-file", str(notes)]
-              + [str(out / item) for item in (releases.MANIFEST, releases.SIGNATURE, releases.ARCHIVE, DASHBOARD)], root))
+              + [str(out / item) for item in (releases.MANIFEST, releases.SIGNATURE, releases.ARCHIVE, DASHBOARD)] + ([str(image)] if image else []), root))
 
 
 def main() -> int:

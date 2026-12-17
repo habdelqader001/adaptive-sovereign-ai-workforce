@@ -21,13 +21,16 @@
     opts.signal = ctl.signal;
     let res;
     try { res = await fetch(path, opts); }          // path is always a literal "/gateway/..." of this page's own origin
-    catch (_) { throw ApiError("The gateway on this computer does not answer. Open the dashboard from the launcher again.", 0, "network"); }
+    catch (_) { throw ApiError("The gateway on this computer does not answer. " + gwOpenAgain(), 0, "network"); }
     finally { clearTimeout(timer); }
     let data = null;
     try { data = await res.json(); } catch (_) { /* not JSON */ }
     if (!res.ok) throw ApiError(detailText(data) || "The request failed.", res.status, res.status === 401 ? "auth" : "http", data);
     return data;
   }
+  // How this person starts the dashboard: with the Mac app, or with the launcher in a downloaded folder.
+  function gwFromApp() { return !!(gw.info && gw.info.gateway && gw.info.gateway.opened_by === "app"); }
+  function gwOpenAgain() { return gwFromApp() ? "Open the Sovereign AI Workforce app again." : "Open the dashboard from the launcher again."; }
   // The gateway words its own refusals for the reader, so the status code adds nothing.
   function gwErr(err) { return err && err.name === "ApiError" && err.status >= 400 && err.status < 500 ? String(err.message) : errText(err); }
   // The launcher opens  http://localhost:<port>/#launch=<one-time code>. The code is good for one
@@ -170,7 +173,9 @@
       sub = "Gateway not reachable";
       sig += "|" + gw.downText;
       build = function () {
-        return [callout("bad", [h("p", null, h("strong", null, "The gateway on this computer stopped answering. ")), h("p", null, "Open the dashboard again the way you started it: with the launcher, or with ", code("./open-dashboard.command"), " in its folder. This page reconnects by itself.")])];
+        return [callout("bad", [h("p", null, h("strong", null, "The gateway on this computer stopped answering. ")), gwFromApp()
+          ? h("p", null, "Open the Sovereign AI Workforce app again, or choose Open Dashboard from its icon in the menu bar. This page reconnects by itself.")
+          : h("p", null, "Open the dashboard again the way you started it: with the launcher, or with ", code("./open-dashboard.command"), " in its folder. This page reconnects by itself.")])];
       };
     } else if (kind === "picker") {
       const scan = info.scan || {};
@@ -239,7 +244,8 @@
     const out = [];
     if (gw.launchError) out.push(callout("warn", h("p", null, gw.launchError)));
     out.push(callout("info", [h("p", null, h("strong", null, "This browser is not signed in to the gateway on this computer.")),
-      h("p", null, "Open the dashboard with its launcher, or run ", code("./open-dashboard.command"), " in its folder. That signs this browser in by itself: no key or token is typed anywhere.")]));
+      gwFromApp() ? h("p", null, "Choose Open Dashboard from the Sovereign AI Workforce icon in the menu bar. That signs this browser in by itself: no key or token is typed anywhere.")
+        : h("p", null, "Open the dashboard with its launcher, or run ", code("./open-dashboard.command"), " in its folder. That signs this browser in by itself: no key or token is typed anywhere.")]));
     out.push(h("div", { class: "row" }, btn("Check again", function () { gwRefresh(); }, { icon: "refresh" })));
     return out;
   }
@@ -429,7 +435,8 @@
     if (id && gwHas("remote_dir")) out.push(gwPathField(ins, id));   // a gateway from before this could not be told another folder
     if (id && auto) out.push(gwSetupFields(ins, name));
     if (id && !can) out.push(callout("info", h("p", null, !gwHas("install")
-      ? ["Installing from here needs a newer gateway than the one running on this computer. Restart it: run ", code("./open-dashboard.command stop"), " in its folder, then open the dashboard from the launcher again."]
+      ? gwFromApp() ? ["Installing from here needs a newer gateway than the one running on this computer. Quit the Sovereign AI Workforce app and open it again."]
+      : ["Installing from here needs a newer gateway than the one running on this computer. Restart it: run ", code("./open-dashboard.command stop"), " in its folder, then open the dashboard from the launcher again."]
       : ["The app's files are not on this computer next to the gateway, so it cannot be installed from here. Copy the project folder to the Spark and run ", code("scripts/bootstrap.sh"), " there, then try again."])));
     const tryAgain = id ? btn("Try again", function () { gwConnect(id, gwPathTyped()); }, { icon: "refresh", id: "gw-retry", cls: can ? null : "primary", tip: "Looks for the app in this folder again." }) : null;
     const installBtn = id && can ? btn(auto ? "What it will do…" : failed ? "Install again…" : half ? "Finish installing…" : "Install on this Spark…", function (b) { gwInstallOpen(id, gwPathTyped(), b); },

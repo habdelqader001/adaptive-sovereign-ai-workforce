@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -1261,6 +1262,12 @@ class InstallFlowTests(unittest.TestCase):
                 return json.loads(json.dumps(self.gw.conn))
             time.sleep(0.01)
         self.fail("state stayed %s: %s" % (self.gw.conn["state"], self.gw.conn))
+
+    def test_the_page_knows_how_the_dashboard_was_opened(self):
+        """So that its hints name the app's menu or the launcher, whichever this person has."""
+        self.assertEqual(self.gw.public_state(False)["gateway"]["opened_by"], "folder")
+        with mock.patch.dict(os.environ, {"ASAW_GATEWAY_APP": "0.4.0"}):
+            self.assertEqual(self.gw.public_state(False)["gateway"]["opened_by"], "app")
 
     def test_a_spark_without_the_app_says_where_it_looked_and_how_to_go_on(self):
         self.gw.connect("sp-9")

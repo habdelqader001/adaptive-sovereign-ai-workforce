@@ -51,7 +51,7 @@
     } catch (err) {
       throw ApiError(ctl.signal.aborted
         ? "The server did not answer within " + Math.round(REQUEST_TIMEOUT_MS / 1000) + " seconds."
-        : viaGateway ? "The gateway on this computer does not answer. Open the dashboard from the launcher again."
+        : viaGateway ? "The gateway on this computer does not answer. " + gwOpenAgain()
           : "Cannot reach the server (network error). Check that the API is running and the connection or tunnel is up.", 0, "network");
     } finally {
       clearTimeout(timer);

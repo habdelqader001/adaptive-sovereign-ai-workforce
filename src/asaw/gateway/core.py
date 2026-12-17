@@ -206,7 +206,8 @@ class Gateway:
     def public_state(self, authed: bool) -> Dict[str, Any]:
         base: Dict[str, Any] = {"gateway": {"version": __version__, "computer": platform.node().split(".")[0],
                                              "keys_kept_in": self.secrets.kind, "features": list(FEATURES),
-                                             "app": releases.version_of(install.source_root())}, "session": bool(authed)}
+                                             "app": releases.version_of(install.source_root()),
+                                             "opened_by": "app" if os.environ.get("ASAW_GATEWAY_APP") else "folder"}, "session": bool(authed)}
         if not authed:
             return base
         with self._lock:
@@ -1565,7 +1566,7 @@ class Gateway:
 
     def _move_to(self, version: str) -> None:
         if self.switcher is None:
-            raise ValueError("This gateway cannot start itself again. Stop it and open the dashboard from the launcher.")
+            raise ValueError("This gateway cannot start itself again. Stop it and open the dashboard again.")
         before = self.releases.current()
         try:
             self.releases.use(version)

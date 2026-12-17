@@ -3,6 +3,11 @@
 Each version's points are shown in the dashboard under Versions. They are written for the person who
 runs a Spark, not for the one who wrote the code.
 
+## 0.4.0
+
+- The dashboard can be a Mac app: double-click it and the dashboard opens, without Terminal and with Python included. Its
+  icon in the menu bar shows which Spark is connected, opens the dashboard again and quits it.
+
 ## 0.3.0
 
 - A model without an NVIDIA recipe is no longer a dead end. The Spark looks in vLLM's own recipes next, which covers

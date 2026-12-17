@@ -276,7 +276,7 @@ class Handler(BaseHTTPRequestHandler):
             if not gw.allow("launch", 10, 60):
                 raise _Reply(429, "Too many attempts. Wait a minute.")
             if not gw.redeem_launch_code(data.get("code") or ""):
-                raise _Reply(403, "This sign-in link has expired or was already used. Open the dashboard from the launcher again.", "launch")
+                raise _Reply(403, "This sign-in link has expired or was already used. Open the dashboard again the way you started it.", "launch")
             fresh = gw.sessions.create()
             gw.log("browser_signed_in", browser=store_digest(fresh)[:8])
             gw.discover()
