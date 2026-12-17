@@ -17,33 +17,44 @@ Each deployment keeps its own record of what was installed and measured under `r
 
 You need four things:
 
-1. a Mac to host the dashboard on;
+1. a Mac with macOS 13 or later;
 2. a DGX Spark that is switched on and on the same Wi-Fi or network;
 3. SSH enabled on the Spark (on the Spark: `sudo systemctl enable --now ssh`);
 4. your user name and password on the Spark.
 
-In Terminal on the Mac, download the dashboard and open it:
+Then:
 
-```bash
-curl -fsSL https://github.com/habdelqader001/adaptive-sovereign-ai-workforce/releases/latest/download/dashboard.tar.gz | tar xz
-./sovereign-ai-dashboard/open-dashboard.command
-```
+1. **[Download the Mac app](https://github.com/habdelqader001/adaptive-sovereign-ai-workforce/releases/latest/download/Sovereign-AI-Workforce.dmg)**,
+   open the file, and drag the app onto Applications.
+2. Open **Sovereign AI Workforce** from Applications. When macOS asks whether it may find devices on your
+   local network, click **Allow**: without that it cannot reach your Spark.
+3. Your browser opens. Choose your Spark, sign in with your user name and password there, and leave
+   "Set up the AI Workforce on it if it is not there" ticked.
 
-Your browser opens. Choose your Spark, sign in with your user name and password there, and leave
-"Set up the AI Workforce on it if it is not there" ticked. The dashboard does the rest: it installs
-the app on the Spark, creates and keeps the keys, and connects. You never handle a token, a key or a
-GitHub account.
+The dashboard does the rest: it installs the app on the Spark, creates and keeps the keys, and connects. You
+never handle a token, a key or a GitHub account.
 
 Good to know:
 
 - **The first setup needs an administrator account on the Spark** (the one you made when you first
   switched it on is one) **and internet on the Spark**, for Python packages and a container image. The
   AI model is a separate download of about 37 GB; tick its box at the sign-in, or get it later.
-- **To open the dashboard again**, run `./sovereign-ai-dashboard/open-dashboard.command` or
-  double-click that file. Add `stop` to stop it, or `status` to see what it is connected to.
-- **If macOS offers to install the Command Line Tools**, accept and open the dashboard again
-  afterwards. They contain the Python that the dashboard needs.
-- **New versions** are shown in the dashboard; see [Versions](#versions).
+- **The icon in the menu bar** shows which Spark is connected. It opens the dashboard again and quits it.
+- **New versions** are shown in the dashboard; see [Versions](#versions). You rarely need to download the
+  app again.
+
+<details><summary>Without the app, from Terminal</summary>
+
+```bash
+curl -fsSL https://github.com/habdelqader001/adaptive-sovereign-ai-workforce/releases/latest/download/dashboard.tar.gz | tar xz
+./sovereign-ai-dashboard/open-dashboard.command
+```
+
+Run `./sovereign-ai-dashboard/open-dashboard.command` again to open it later; add `stop` to stop it, or
+`status` to see what it is connected to. It needs the Python of Apple's Command Line Tools: if macOS offers
+to install them, accept and open the dashboard again afterwards.
+
+</details>
 
 The rest of this page is reference.
 
@@ -102,8 +113,9 @@ packaging/mac/check_app.py "dist/v0.4.0/Sovereign AI Workforce.app"            #
 ```
 
 For other people it must be signed with a *Developer ID Application* certificate (Apple Developer Program)
-and checked by Apple, or macOS refuses to open it. GitHub does that and makes the disk image
-(`.github/workflows/mac-app.yml` lists the secrets it needs):
+and checked by Apple, or macOS refuses to open it. GitHub does that and makes the disk image. What it
+needs for that is put there once, and again when the certificate or the key is replaced, with
+`packaging/mac/store_signing_secrets.sh`. Then, for each version:
 
 ```bash
 gh workflow run mac-app.yml -f signed=true                                     # after the commit was pushed
