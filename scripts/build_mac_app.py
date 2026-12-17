@@ -237,6 +237,7 @@ def build(out: Path, identity: str = "-", profile: Optional[str] = None, entitle
     version = releases.version_of(ROOT)
     if not version:
         raise Stop("src/asaw/version.py does not name a version like 1.2.3.")
+    out = out.resolve()                                        # some steps run in another folder
     out.mkdir(parents=True, exist_ok=True)
     app, dmg = out / (NAME + ".app"), out / DMG
     if app.exists():
