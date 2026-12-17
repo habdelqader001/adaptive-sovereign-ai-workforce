@@ -12,10 +12,13 @@ import Network
 let appName = "Sovereign AI Workforce"
 let busyStates = ["installing", "updating", "restarting"]
 
-/// Back to the main thread, also while an alert is open or the app is waiting to quit (the main queue would be stuck then).
+/// Back to the main thread, also while an alert is open or the app is waiting to quit: the main queue would be stuck
+/// then, and so would a block that was handed to the run loop together with the one that is waiting. A timer is not.
 func onMain(_ work: @escaping () -> Void) {
-    RunLoop.main.perform(inModes: [.common, .modalPanel], block: work)
-    CFRunLoopWakeUp(CFRunLoopGetMain())
+    let timer = CFRunLoopTimerCreateWithHandler(nil, 0, 0, 0, 0) { _ in work() }
+    for mode in [CFRunLoopMode.commonModes!, CFRunLoopMode(RunLoop.Mode.modalPanel.rawValue as CFString)] {
+        CFRunLoopAddTimer(CFRunLoopGetMain(), timer, mode)
+    }
 }
 
 func onMain(after seconds: Double, _ work: @escaping () -> Void) {
