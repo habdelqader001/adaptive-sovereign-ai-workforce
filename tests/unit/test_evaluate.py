@@ -184,8 +184,8 @@ def test_a_model_without_a_recipe_or_with_issues_is_not_offered(chain, monkeypat
 
     monkeypatch.setattr(pipeline, "document_model", no_recipe)
     chain.onboard.prepare(MODEL)
-    rec = wait(chain.onboard, MODEL, ("prepared", "blocked", "failed"))
-    assert rec["phase"] == "blocked" and "no verified NVIDIA DGX Spark recipe" in rec["error"]
+    rec = wait(chain.onboard, MODEL, ("prepared", "blocked", "failed", "no_recipe"))
+    assert rec["phase"] == "no_recipe", "the approver is asked whether to search elsewhere: see test_found_recipes"
     with pytest.raises(ValueError):
         chain.onboard.start(MODEL, "operator")
 

@@ -1100,6 +1100,16 @@ fieldset.bare:disabled { opacity: 0.7; }
 .note .card-head .tag { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #mem-try-card form .searchbox { min-width: 0; }
 #mem-try-card form .searchbox > input { width: 100%; }
+
+/* sources of run settings, lowest risk first */
+.src-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--r-2); }
+.src-list > li { padding: var(--sp-3); }
+.src-list > li + li { border-top: 1px solid var(--line); }
+.src-list > li:has(input[type="radio"]:checked) { background: var(--surface-2); }
+.src-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem var(--sp-3); }
+.src-note { color: var(--warn); }
+.src-more { display: flex; flex-direction: column; align-items: flex-start; gap: 0.375rem; margin: 0.5rem 0 0 1.5rem; }
+.src-more > .det { width: 100%; }
 </style>
 </head>
 <body>
@@ -2774,7 +2784,7 @@ fieldset.bare:disabled { opacity: 0.7; }
       reason ? h("div", { class: "field" }, h("label", { for: id + "-reason" }, cfg.reasonLabel), reason) : null,
       msg);
     const d = openDialog({
-      title: cfg.title, sub: cfg.sub, body: form, dismissable: false,
+      title: cfg.title, sub: cfg.sub, cls: cfg.cls || null, body: form, dismissable: false,
       foot: [h("span", { class: "grow" }, viaGateway ? "Needs your confirmation" : "Needs the approver token"), cancel, submit]
     });
     form.addEventListener("submit", async function (ev) {
@@ -8459,7 +8469,8 @@ fieldset.bare:disabled { opacity: 0.7; }
     evalWatch();
   }
   // ---- "Evaluate this model": one candidate from a scan to an approval request (evaluation/onboard.py on the Spark)
-  const EVAL_ACTIVE = ["preparing", "running"];
+  const EVAL_ACTIVE = ["preparing", "searching", "running"];
+  const RISK = { low: ["ok", "Low risk"], medium: ["warn", "Medium risk"], high: ["bad", "High risk"] };
   function evalRec(model) { return (state.disc.evals || []).filter(function (r) { return r.model_id === model; })[0] || null; }
   function evalWatch() {
     const D = state.disc;
@@ -8493,6 +8504,68 @@ fieldset.bare:disabled { opacity: 0.7; }
       lines: ["The step that is running ends now. If the production model was unloaded for the measurement, it is loaded back.", "What was downloaded stays on the Spark; evaluating again goes on from there."],
       run: async function () { await api("/api/models/evaluate/stop", { method: "POST", body: { model: model } }); state.disc.evals = (await api("/api/evaluations")) || []; renderDiscovery(); evalWatch(); } });
   }
+  // Neither NVIDIA nor vLLM says how to run it: the approver decides whether to look elsewhere.
+  function evalSearch(rec) {
+    const f = rec.facts || {}, sites = Array.isArray(f.search_sites) && f.search_sites.length ? f.search_sites.map(String) : ["Hugging Face", "GitHub"];
+    const page = h("input", { type: "text", inputmode: "url", id: "eval-page", autocomplete: "off", spellcheck: "false", maxlength: "500", placeholder: "https://", "aria-describedby": "eval-page-help" });
+    approverDialog({
+      title: "Search outside the trusted lists?", sub: rec.model_id,
+      lines: ["Neither NVIDIA nor vLLM has a recipe for this model, so the Spark does not know how to run it.",
+        "The Spark searches " + sites.slice(0, -1).join(", ") + " and " + sites[sites.length - 1] + ". Only the model's name is sent.",
+        "You then get a list of sources, from lowest to highest risk, and choose one. Nothing is downloaded before that."],
+      extra: h("div", { class: "field" }, h("label", { for: "eval-page" }, "Also read this page (optional)"), page,
+        h("span", { class: "field-hint", id: "eval-page-help" }, "A public page you know of that shows how to run the model.")),
+      submitLabel: "Search",
+      run: async function (token) {
+        const r = await api("/api/models/evaluate/search", { method: "POST", body: { model: rec.model_id, page: page.value.trim() || null }, approverToken: token });
+        state.disc.evals = [r].concat((state.disc.evals || []).filter(function (x) { return x.model_id !== rec.model_id; }));
+        renderDiscovery();
+        evalWatch();
+      }
+    });
+  }
+  function evalAddress(url) { return h("span", { class: "copyrow" }, h("span", { class: "grow mono xs dim break" }, String(url)), copyBtn(String(url), "Address")); }
+  function evalSettings(s) {
+    const set = s.settings || {}, left = Array.isArray(s.left_out) ? s.left_out : [];
+    return [kv([["Settings taken", Object.keys(set).length ? h("span", { class: "mono xs break" }, Object.keys(set).map(function (k) { return k + (set[k] === true ? "" : " " + set[k]); }).join("  ")) : "none: the page only names the model"],
+        ["Left out", left.length ? h("span", { class: "mono xs break" }, left.map(String).join("  ")) : "nothing"],
+        ["Container", s.image ? [code(String(s.image.name)), s.image.present ? " (already on the Spark)" : " (is downloaded)"] : null]]),
+      h("span", { class: "sub-label" }, "The command on the page"), pre(String(s.raw || ""), "logtail"),
+      h("span", { class: "sub-label" }, "What will run instead, without any network access"), pre(String(s.command || ""), "logtail")];
+  }
+  // The one decision after a search: which source. Everything else follows from it.
+  function evalChoose(rec) {
+    const f = rec.facts || {}, sources = Array.isArray(rec.sources) ? rec.sources : [], risks = Array.isArray(f.risks) ? f.risks.map(String).filter(function (r) { return r.indexOf("how to run it comes from") !== 0; }) : [];
+    let pick = null;
+    const list = h("ul", { class: "src-list plain", role: "radiogroup", "aria-label": "Sources, lowest risk first" }, sources.map(function (s) {
+      const id = "eval-src-" + s.id, r = RISK[s.level] || RISK.high;
+      const radio = h("input", { type: "radio", name: "eval-source", id: id, value: String(s.id) });
+      radio.addEventListener("change", function () { pick = s.id; });
+      return h("li", null, h("label", { class: "check", for: id }, radio, h("span", { class: "stack g1" },
+          h("span", { class: "src-head" }, h("strong", null, String(s.title)), st(r[0], r[1]), s.on_spark ? st("info", "DGX Spark") : null),
+          h("span", { class: "xs muted" }, String(s.site) + " · " + String(s.publisher) + (s.date ? " · " + String(s.date) : "")),
+          h("span", { class: "small" }, (function (t) { return t.charAt(0).toUpperCase() + t.slice(1); })((s.reasons || []).map(String).join("; ")) + "." + (s.agree ? " " + plural(s.agree, "other page") + (s.agree === 1 ? " says" : " say") + " the same." : "")),
+          (s.notes || []).length ? h("span", { class: "small src-note" }, "It " + s.notes.map(String).join("; ") + ".") : null)),
+        h("div", { class: "src-more" }, evalAddress(s.url), details("src-" + rec.model_id + s.id, "Settings", function () { return evalSettings(s); }, false)));
+    }));
+    const lines = ["The Spark takes only the listed settings from the page you choose. The container, its isolation and its share of the memory are set here, never by the page.",
+      "Downloads the model" + (isNum(f.weights_gb) ? ", about " + fnum(f.weights_gb, 1) + " GB" : "") + ", from Hugging Face, and the container if it is not on the Spark yet."
+        + (isNum(f.disk_free_gb) ? " " + fnum(f.disk_free_gb, 0) + " GB are free." : "")];
+    if (f.loaded_model && f.loaded_model !== rec.model_id) lines.push({ warn: true, text: f.loaded_model + " is unloaded while the model is measured (often 10 to 30 minutes), then loaded back. Runs started meanwhile wait." });
+    lines.push("Then it asks for your approval with the benchmark evidence. Until then it is not used for runs.");
+    approverDialog({
+      title: "How should " + rec.model_id + " be run?", sub: plural(sources.length, "source") + ", lowest risk first" + (isNum(f.pages_read) ? " · " + f.pages_read + " pages read" : ""), lines: lines, cls: "wide",
+      extra: [list, risks.length ? callout("warn", [h("p", null, h("strong", null, "Also noted about the model: ")), ul(risks, "tight small")]) : null],
+      submitLabel: "Use this source and evaluate",
+      run: async function (token) {
+        if (!pick) throw new Error("Choose a source first.");
+        await api("/api/models/evaluate", { method: "POST", body: { model: rec.model_id, source: pick }, approverToken: token });
+        state.disc.evals = (await api("/api/evaluations")) || [];
+        renderDiscovery();
+        evalWatch();
+      }
+    });
+  }
   function evalConfirm(rec) {
     const f = rec.facts || {}, img = f.image || {}, repos = Array.isArray(f.repos) ? f.repos : [], risks = Array.isArray(f.risks) ? f.risks.map(String) : [];
     const lines = [];
@@ -8525,16 +8598,20 @@ fieldset.bare:disabled { opacity: 0.7; }
   }
   function evalCard(rec) {
     const steps = Array.isArray(rec.steps) ? rec.steps : [], f = rec.facts || {}, phase = rec.phase;
-    const kind = { preparing: "run", running: "run", prepared: "info", done: "ok", blocked: "bad", failed: "bad", stopped: "neutral", interrupted: "warn" }[phase] || "neutral";
-    const label = { preparing: "Looking at it", running: "Evaluating", prepared: "Waiting for your decision", done: "Waiting for your approval", blocked: "Cannot be evaluated",
+    const kind = { preparing: "run", searching: "run", running: "run", prepared: "info", no_recipe: "info", sources: "info", done: "ok", blocked: "bad", failed: "bad", stopped: "neutral", interrupted: "warn" }[phase] || "neutral";
+    const label = { preparing: "Looking at it", searching: "Searching", no_recipe: "No recipe yet", sources: "Choose a source", running: "Evaluating", prepared: "Waiting for your decision", done: "Waiting for your approval", blocked: "Cannot be evaluated",
       failed: "Stopped with a problem", stopped: "Stopped", interrupted: "Interrupted" }[phase] || phase;
-    const shown = phase === "preparing" || phase === "blocked" || (phase === "failed" && !rec.confirmed_at) ? steps.slice(0, 2) : steps;
+    const early = ["preparing", "blocked", "no_recipe", "searching", "sources"].indexOf(phase) >= 0 || !rec.confirmed_at && phase !== "prepared";
+    const shown = early ? steps.filter(function (s2) { return ["document", "check", "search"].indexOf(s2.id) >= 0; }) : steps;
+    const again = ["failed", "stopped", "interrupted", "blocked"].indexOf(phase) >= 0, sources = Array.isArray(rec.sources) ? rec.sources : [];
     const c = card(h("span", { class: "row nowrap" }, h("span", { class: "trunc" }, String(rec.model_id))), st(kind, label));
     const actions = [];
     if (phase === "prepared") actions.push(btn("Review and confirm…", function () { evalConfirm(rec); }, { cls: "primary sm", icon: "shield", id: "eval-go-" + idOf(rec.model_id) }));
-    if (EVAL_ACTIVE.indexOf(phase) >= 0 && phase === "running") actions.push(btn("Stop…", function () { evalStop(rec.model_id); }, { cls: "ghost sm" }));
+    if (phase === "no_recipe" || again && rec.needs_source && !sources.length) actions.push(btn(phase === "no_recipe" ? "Search other sources…" : "Search again…", function () { evalSearch(rec); }, { cls: "primary sm", icon: "search", id: "eval-search-" + idOf(rec.model_id) }));
+    if (phase === "sources" || again && sources.length) actions.push(btn(phase === "sources" ? "Choose a source…" : "Choose another source…", function () { evalChoose(rec); }, { cls: "primary sm", icon: "shield", id: "eval-choose-" + idOf(rec.model_id) }));
+    if (phase === "searching" || phase === "running") actions.push(btn("Stop…", function () { evalStop(rec.model_id); }, { cls: "ghost sm" }));
     if (phase === "done") actions.push(btn("Open approvals", function () { go("approvals"); }, { cls: "primary sm", icon: "check" }));
-    if (["failed", "stopped", "interrupted"].indexOf(phase) >= 0) actions.push(btn("Evaluate again", function (b) { evalPrepare(rec.model_id, b); }, { cls: "sm", icon: "refresh" }));
+    if (again) actions.push(btn("Evaluate again", function (b) { evalPrepare(rec.model_id, b); }, { cls: "sm", icon: "refresh" }));
     actions.push(btn("Open in registry", function () { go("models", rec.model_id); }, { cls: "ghost sm" }));
     put(c.body,
       h("ol", { class: "gw-steps plain" }, shown.map(function (s2) {
@@ -8543,6 +8620,9 @@ fieldset.bare:disabled { opacity: 0.7; }
           icon(done ? "check" : now ? "st-running" : bad ? "x" : "dot", now ? "spin" : null),
           h("span", { class: "stack" }, h("span", null, String(s2.title)), s2.note ? h("span", { class: "xs muted" }, String(s2.note)) : null));
       })),
+      phase === "no_recipe" ? callout("info", h("p", null, h("strong", null, "Neither NVIDIA nor vLLM says how to run this model. "), "Other sites may. Searching them needs your approval.")) : null,
+      phase === "sources" ? callout("info", h("p", null, h("strong", null, plural(sources.length, "source") + " found. "), "Choose the one to use; they are listed from lowest to highest risk.")) : null,
+      phase === "prepared" && f.recipe_from ? callout("info", h("p", null, h("strong", null, "The settings come from " + String(f.recipe_from.site) + ", not from NVIDIA."), evalAddress(f.recipe_from.url))) : null,
       rec.error ? callout(phase === "interrupted" || phase === "stopped" ? "warn" : "bad", h("p", null, String(rec.error))) : null,
       Array.isArray(rec.tail) && rec.tail.length && phase !== "done" ? h("div", { class: "stack g1" }, h("span", { class: "sub-label" }, "Latest output"), pre(rec.tail.join("\n"), "logtail")) : null,
       phase === "done" && f.benchmark ? muted("Smoke benchmark: " + f.benchmark.passed + " of " + f.benchmark.cases + " cases passed" + (isNum(f.benchmark.tokens_per_second) ? ", " + fnum(f.benchmark.tokens_per_second, 1) + " tokens/s" : "")
@@ -8552,7 +8632,7 @@ fieldset.bare:disabled { opacity: 0.7; }
   }
   function discEvaluations(out) {
     const recent = (state.disc.evals || []).filter(function (r) {
-      if (EVAL_ACTIVE.indexOf(r.phase) >= 0 || r.phase === "prepared") return true;
+      if (EVAL_ACTIVE.indexOf(r.phase) >= 0 || ["prepared", "no_recipe", "sources"].indexOf(r.phase) >= 0) return true;
       const t = Date.parse(r.updated_at || "");
       return isFinite(t) && Date.now() - t < 24 * 3600 * 1000;
     });
@@ -8799,7 +8879,7 @@ fieldset.bare:disabled { opacity: 0.7; }
   function evalCell(c) {
     const id = String(c.model_id), rec = evalRec(id), far = ["awaiting_approval", "approved", "active"].indexOf(c.registry_state) >= 0;
     if (far) return linkBtn(null, "Open in registry", function () { go("models", id); });
-    if (rec && (EVAL_ACTIVE.indexOf(rec.phase) >= 0 || rec.phase === "prepared")) return st("run", rec.phase === "prepared" ? "Your decision" : "Evaluating");
+    if (rec && (EVAL_ACTIVE.indexOf(rec.phase) >= 0 || ["prepared", "no_recipe", "sources"].indexOf(rec.phase) >= 0)) return st("run", EVAL_ACTIVE.indexOf(rec.phase) >= 0 ? (rec.phase === "searching" ? "Searching" : "Evaluating") : "Your decision");
     if (!c.fits_128gb || state.disc.evalsMissing || c.registry_state === "rejected" || c.registry_state === "quarantined") return null;
     return btn("Evaluate…", function (b) { evalPrepare(id, b); }, { cls: "sm", icon: "play", id: "eval-" + idOf(id),
       tip: "Records " + id + " and checks it (nothing is downloaded), then asks you once before it downloads, stages and benchmarks it." });

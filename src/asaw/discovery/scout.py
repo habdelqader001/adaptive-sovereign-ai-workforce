@@ -139,7 +139,7 @@ class Scout:
         pubs = cfg.sources.get("publishers", {})
         trust = "official" if org in pubs.get("official", []) else ("third_party" if org in pubs.get("known_third_party", []) else "community")
         siblings = info.get("siblings", [])
-        size_gb = sum((s.get("size") or 0) for s in siblings) / GB
+        size_gb = resources.needed_files(siblings)[0] / GB
         gguf = [s for s in siblings if s["rfilename"].endswith(".gguf")]
         if gguf:
             # a GGUF repository holds alternative packings; only one is loaded at a time

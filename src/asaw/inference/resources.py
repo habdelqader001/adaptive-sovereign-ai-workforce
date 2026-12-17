@@ -42,6 +42,24 @@ def repo_cache_dir(repo_id: str) -> Path:
     return settings().hf_cache / "hub" / ("models--" + repo_id.replace("/", "--"))
 
 
+def needed_files(siblings: list[dict[str, Any]]) -> tuple[int, list[str]]:
+    """(bytes that are needed to run a repository, patterns of what to leave out of the download).
+
+    Some repositories hold the same weights more than once: safetensors files at the top and other
+    formats in folders of their own. The engine reads the ones at the top."""
+    files = [(str(s.get("rfilename") or ""), int(s.get("size") or 0)) for s in siblings]
+    total = sum(size for _name, size in files)
+    if not any(name.endswith(".safetensors") and "/" not in name and size > 50e6 for name, size in files):
+        return total, []
+    folders: dict[str, int] = {}
+    for name, size in files:
+        if "/" in name and size > 50e6 and name.endswith((".safetensors", ".bin", ".pt", ".pth", ".gguf", ".onnx", ".onnx_data")):
+            folders[name.split("/")[0]] = folders.get(name.split("/")[0], 0) + size
+    left_out = [f for f in sorted(folders) if folders[f] > 0.5 * sum(size for name, size in files if "/" not in name and name.endswith(".safetensors"))]
+    return (sum(size for name, size in files if name.split("/")[0] not in left_out or "/" not in name),
+            [f + "/*" for f in left_out if not any(c in f for c in "*?[]")])
+
+
 def cached_revision(repo_id: str) -> str | None:
     ref = repo_cache_dir(repo_id) / "refs" / "main"
     try:

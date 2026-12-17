@@ -11,6 +11,13 @@ Two parts, with a person's decision between them:
                    to finish, loads the model for evaluation, validates its prompt profile, runs the
                    smoke benchmark, loads the production model back and requests approval.
 
+When neither NVIDIA nor vLLM has a recipe for the model, prepare() ends with that and two steps come between:
+
+  search(model)    the approver's yes to look outside the trusted lists (found_recipes.search). The result is
+                   a list of sources, from lowest to highest risk.
+  start(model, source)  the same decision as above, with the source the approver picked: its settings become
+                   the model's runtime, and everything goes on as for any other model.
+
 Approving and activating stay separate decisions in the registry. Nothing here can promote a model.
 While the model is measured it holds the run lock of the workflow, so queued runs wait for it
 instead of loading the production model in the middle of a benchmark.
@@ -20,6 +27,7 @@ it and a restart of the API shows that it was interrupted.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -37,6 +45,7 @@ from ..logging_utils import get_logger, log
 logger = get_logger("evaluation.onboard")
 KV = "evaluation:"
 GB = 1e9
+SOURCES_FOR = 24 * 3600         # sources that were found stay to choose from: their settings are in the record
 PREPARED_FOR = 30 * 60          # a confirmation screen is good for half an hour; then it is looked at afresh
 MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 
@@ -76,7 +85,7 @@ def get(model_id: str) -> dict[str, Any] | None:
     rec = db.kv_get(_key(model_id))
     if not isinstance(rec, dict):
         return None
-    if rec.get("phase") in ("preparing", "running") and not _live(model_id):
+    if rec.get("phase") in ("preparing", "searching", "running") and not _live(model_id):
         rec = dict(rec, phase="interrupted",
                    error="The API on the Spark was restarted while this was running, so it stopped. Evaluate it again to go on: "
                          "what is done (the download, for one) is not done again.")
@@ -149,7 +158,8 @@ def _prepare(model_id: str, stop: threading.Event, rec: dict[str, Any]) -> None:
     from ..model_registry import registry
     try:
         row = registry.get(model_id)
-        if row and row["state"] not in ("discovered", "documented", "rejected"):
+        unknown = bool(row) and row["state"] in ("documented", "compatibility_checked") and not row["runtime"]     # a recipe may exist by now
+        if row and row["state"] not in ("discovered", "documented", "rejected") and not unknown:
             _step(rec, "document", "done", "already in the registry as '%s'" % row["state"])
         else:
             _step(rec, "document", "running", "fetching its model card, recipe and documentation")
@@ -171,8 +181,9 @@ def _prepare(model_id: str, stop: threading.Event, rec: dict[str, Any]) -> None:
             _step(rec, "check", "done", "already past this step ('%s')" % row["state"])
         rec["facts"] = facts(model_id)
         blocked = rec["facts"].get("blocked")
-        rec["phase"] = "blocked" if blocked else "prepared"
+        rec["phase"] = "blocked" if blocked else "no_recipe" if rec["facts"].get("no_recipe") else "prepared"
         rec["error"] = blocked or ""
+        rec["needs_source"] = rec["phase"] == "no_recipe"
         rec["prepared_at"] = time.time()
         _save(rec)
     except StepFailed as exc:
@@ -196,11 +207,20 @@ def facts(model_id: str) -> dict[str, Any]:
                            "risks": list(res.get("risks") or []), "issues": list(res.get("issues") or []),
                            "estimate": res.get("estimate") or {}, "disk_free_gb": round(resources.disk_free_gb(), 1),
                            "active_model": registry.active_model()}
-    if not runtime:
-        out["blocked"] = ("There is no verified NVIDIA DGX Spark recipe for this checkpoint, so the gateway cannot know how to run it. "
-                          "A runtime has to be written and reviewed by hand before it can be evaluated.")
-        return out
     mgr = ModelManager()
+    status = mgr.status()
+    out["loaded_model"] = status.get("loaded_model") if status.get("healthy") else None
+    out["production_load_seconds"] = db.kv_get("load_seconds:" + out["active_model"]) if out["active_model"] else None
+    out["jobs_running"] = len(db.query("SELECT id FROM jobs WHERE status IN ('queued','running')"))
+    if out["issues"]:
+        out["blocked"] = "; ".join(out["issues"])
+    if not runtime:
+        from ..cookbooks import found_recipes
+        out["no_recipe"] = True
+        out["risks"] = [r for r in out["risks"] if not r.startswith("no verified NVIDIA")]
+        out["search_sites"] = found_recipes.sites()
+        return out
+    out["recipe_from"] = ((runtime.get("pinned_recipe") or {}).get("origin")) or None
     spec = mgr.spec_from_row(model_id, row["revision"], runtime)
     digest = mgr.image_digest(spec.image)
     out["image"] = {"name": spec.image, "pinned": spec.image_digest, "present": digest is not None,
@@ -211,35 +231,144 @@ def facts(model_id: str) -> dict[str, Any]:
         repos.append({"repo": repo["repo"], "revision": repo.get("revision"), "present": bool(have) and (not repo.get("revision") or have == repo.get("revision"))})
     out["repos"] = repos
     out["download_needed"] = not out["image"]["matches"] or not all(r["present"] for r in repos)
-    status = mgr.status()
-    out["loaded_model"] = status.get("loaded_model") if status.get("healthy") else None
-    load = db.kv_get("load_seconds:" + out["active_model"]) if out["active_model"] else None
-    out["production_load_seconds"] = load
-    out["jobs_running"] = len(db.query("SELECT id FROM jobs WHERE status IN ('queued','running')"))
-    if out["issues"]:
-        out["blocked"] = "; ".join(out["issues"])
     if row["state"] in ("awaiting_approval", "approved", "active"):
         out["blocked"] = "It is '%s' already: there is nothing left to evaluate. Approve or activate it in the Model registry." % row["state"]
     return out
 
 
-# ---------------------------------------------------------------------------- part 2: the approver's decision
-def start(model_id: str, actor: str, reason: str | None = None) -> dict[str, Any]:
-    """Download, stage, measure and request approval. The API lets only the approver call this."""
+# ---------------------------------------------------------------------------- in between: no trusted list has a recipe
+def search(model_id: str, actor: str, page: str = "") -> dict[str, Any]:
+    """Look outside the trusted lists for how to run it. The API lets only the approver call this."""
+    from ..cookbooks import found_recipes
     model_id = _check_id(model_id)
+    page = (page or "").strip()
+    if page:
+        found_recipes.public_page(page)                            # refused before anything is sent
     with _lock:
         rec = get(model_id)
-        if not rec or rec.get("phase") != "prepared":
-            raise ValueError("Look at the model first (Evaluate), then confirm what it will do.")
-        if time.time() - float(rec.get("prepared_at") or 0) > PREPARED_FOR:
-            raise ValueError("What was shown is more than half an hour old. Evaluate it again to see it afresh.")
+        if not rec or not rec.get("needs_source") or rec.get("phase") not in ("no_recipe", "sources", "failed", "stopped", "interrupted"):
+            raise ValueError("Look at the model first (Evaluate). A search is only for a model that NVIDIA and vLLM have no recipe for.")
         other = _busy_elsewhere(model_id)
         if other:
             raise ValueError(f"{other} is being evaluated right now. One model at a time.")
+        rec["steps"] = [s for s in rec["steps"] if s["id"] not in ("search", "recipe")]
+        at = next(i for i, s in enumerate(rec["steps"]) if s["id"] == "check") + 1
+        rec["steps"].insert(at, {"id": "search", "title": "Search other sources for how to run it", "status": "pending", "note": ""})
+        rec.update(phase="searching", search_approved_by=actor, sources=[], error="", tail=[])
+        _save(rec)
+        _launch(model_id, _search, rec, page)
+    log(logger, "recipe_search_approved", model=model_id, actor=actor, page=bool(page))
+    return rec
+
+
+def _search(model_id: str, stop: threading.Event, rec: dict[str, Any], page: str) -> None:
+    from ..cookbooks import found_recipes
+    from ..inference.manager import ModelManager
+    from ..model_registry import registry
+    try:
+        _step(rec, "search", "running", "reading model pages, projects and forums")
+        row = registry.get(model_id)
+        card, config = _recorded(model_id, "repo:README.md"), _recorded(model_id, "repo:config.json")
+        result = found_recipes.search(model_id, card, str((row["metadata"] or {}).get("last_modified") or ""), page, stop)
+        _check_stop(stop)
+        try:
+            config = json.loads(config or "{}")
+        except ValueError:
+            config = {}
+        mgr, usable = ModelManager(), []
+        for source in result["sources"]:
+            recipe, _perf, _why = found_recipes.as_recipe(source, model_id, float(row["size_gb"] or 0), config)
+            if recipe is None:
+                continue
+            image = recipe["runtime"]["image"]
+            usable.append(source | {"image": {"name": image, "present": mgr.image_digest(image) is not None}, "command": recipe["serve"]["command"].replace(" --host 0.0.0.0 --port 8000", "")})   # it gets no network
+        rec["sources"] = usable
+        rec["facts"]["unreachable"], rec["facts"]["pages_read"] = result["unreachable"], result["read"]
+        missed = (" Not reached: %s." % ", ".join(result["unreachable"])) if result["unreachable"] else ""
+        if not usable:
+            why = ("Sources were found, but no official container is known that can run this kind of model on a DGX Spark."
+                   if result["sources"] else "None of the %d pages that were read shows how to run exactly this model." % result["read"])
+            raise StepFailed(why + missed)
+        _step(rec, "search", "done", "%d source%s found in %d pages.%s" % (len(usable), "" if len(usable) == 1 else "s", result["read"], missed))
+        rec["phase"] = "sources"
+        rec["prepared_at"] = time.time()
+        _save(rec)
+    except Stopped:
+        _fail(rec, "The search was stopped.", phase="stopped")
+    except StepFailed as exc:
+        _fail(rec, str(exc), exc.tail)
+    except Exception as exc:                                   # reported, never swallowed
+        log(logger, "recipe_search_crashed", model=model_id, error=str(exc))
+        _fail(rec, "%s: %s" % (type(exc).__name__, exc))
+
+
+def _recorded(model_id: str, key: str) -> str:
+    """A page of its documentation as it was recorded, so that it is not fetched twice."""
+    row = db.one("SELECT snapshot_path FROM cookbook_sources WHERE model_id=? AND source_key=? AND status IN ('fetched','cached') ORDER BY id DESC LIMIT 1", [model_id, key])
+    try:
+        return Path(row["snapshot_path"]).read_text(encoding="utf-8", errors="replace") if row and row["snapshot_path"] else ""
+    except OSError:
+        return ""
+
+
+def _use_source(model_id: str, rec: dict[str, Any]) -> None:
+    """The source the approver picked becomes the model's runtime, through the same documentation and check as any recipe."""
+    from .. import pipeline
+    from ..model_registry import registry
+    source, row = rec["chosen"], registry.get(model_id)
+    _step(rec, "recipe", "running", "from " + str(source.get("site")))
+    origin = ((row["runtime"] or {}).get("pinned_recipe") or {}).get("origin") or {}
+    if origin.get("url") == source["url"] and origin.get("raw") == source["raw"]:
+        _step(rec, "recipe", "done", "settings from %s, as before" % source.get("site"))
+        return
+    if row["state"] in ("staged", "benchmarked"):                   # tried with another source: the approver starts it over with this one
+        actor = rec.get("approver") or "operator"
+        registry.transition(model_id, "rejected", actor, "human", "did not work out with the settings from %s" % (origin.get("site") or "its recipe"))
+        registry.transition(model_id, "discovered", actor, "human", "tried again with the settings from %s" % source.get("site"))
+    doc = pipeline.document_model(model_id, registry.get(model_id)["revision"], source)
+    if not doc.get("ok"):
+        raise StepFailed("Its documentation could not be read: " + "; ".join(map(str, doc.get("errors") or []))[:400])
+    check = pipeline.check_compatibility(model_id)
+    if not check.get("ok"):
+        raise StepFailed("With these settings the check refuses it: " + "; ".join(check.get("issues") or [check.get("error") or "no reason given"]))
+    if not registry.get(model_id)["runtime"]:
+        raise StepFailed(doc.get("recipe_note") or "The settings of this source could not be turned into a way to run the model.")
+    now = facts(model_id)
+    if now.get("blocked"):
+        raise StepFailed(now["blocked"])
+    rec["facts"] = now
+    _step(rec, "recipe", "done", "settings from %s" % source.get("site"))
+
+
+# ---------------------------------------------------------------------------- part 2: the approver's decision
+def start(model_id: str, actor: str, reason: str | None = None, source: str | None = None) -> dict[str, Any]:
+    """Download, stage, measure and request approval. The API lets only the approver call this. `source`: the
+    entry of rec["sources"] that was picked, after a search."""
+    model_id = _check_id(model_id)
+    with _lock:
+        rec = get(model_id)
+        ended = ("failed", "stopped", "interrupted")                # an evaluation that did not work out: another source may
+        if not rec or (rec.get("phase") not in ("prepared", "sources") and not (source and rec.get("sources") and rec.get("phase") in ended)):
+            raise ValueError("Look at the model first (Evaluate), then confirm what it will do.")
+        chosen = None
+        if rec["phase"] != "prepared":
+            chosen = next((s for s in rec.get("sources") or [] if s["id"] == source), None)
+            if chosen is None:
+                raise ValueError("Choose one of the sources that were found.")
+        if time.time() - float(rec.get("prepared_at") or 0) > (SOURCES_FOR if chosen else PREPARED_FOR):
+            raise ValueError("What was shown is more than %s old. Evaluate it again to see it afresh." % ("a day" if chosen else "half an hour"))
+        other = _busy_elsewhere(model_id)
+        if other:
+            raise ValueError(f"{other} is being evaluated right now. One model at a time.")
+        if chosen:
+            rec["chosen"] = chosen
+            rec["steps"] = [dict(s, status="pending", note="") if s["id"] in dict(RUN_STEPS) else s for s in rec["steps"] if s["id"] != "recipe"]
+            at = next(i for i, s in enumerate(rec["steps"]) if s["id"] == "download")
+            rec["steps"].insert(at, {"id": "recipe", "title": "Use the source you chose", "status": "pending", "note": ""})
         rec.update(phase="running", approver=actor, reason=reason or "", confirmed_at=db.now(), error="", tail=[])
         _save(rec)
         _launch(model_id, _run, rec)
-    log(logger, "evaluation_started", model=model_id, actor=actor)
+    log(logger, "evaluation_started", model=model_id, actor=actor, source=(chosen or {}).get("url"))
     return rec
 
 
@@ -269,6 +398,9 @@ def _run(model_id: str, stop: threading.Event, rec: dict[str, Any]) -> None:
     before: str | None = None
     outcome: tuple[str, str, list[str] | None] | None = None   # reported only after the Spark is put back as it was
     try:
+        if rec.get("chosen"):
+            _use_source(model_id, rec)
+            _check_stop(stop)
         row = registry.get(model_id)
         if row["state"] == "compatibility_checked":
             _step(rec, "download", "running", "")
@@ -451,6 +583,9 @@ def _download(model_id: str, stop: threading.Event, rec: dict[str, Any]) -> None
         _stream(model_id, stop, rec, ["docker", "pull", pull], env, "pulling " + spec.image)
         if spec.image_digest and "@" not in spec.image:              # pulled by digest: give it the name the recipe uses
             subprocess.run(["docker", "tag", pull, spec.image], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    if not spec.image_digest:                                        # no test report named one: from here on it is the one that was just fetched
+        registry.update_fields(model_id, runtime=(row["runtime"] or {}) | {"image_digest": mgr.image_digest(spec.image)})
+    exclude = [p for p in (row["metadata"] or {}).get("download_exclude") or [] if isinstance(p, str)]
     sizes = {r.get("repo"): r for r in ((row["metadata"] or {}).get("repos") or [])}
     for repo in spec.model_repos:
         name, revision = repo["repo"], repo.get("revision")
@@ -464,6 +599,8 @@ def _download(model_id: str, stop: threading.Event, rec: dict[str, Any]) -> None
             return "%.1f of %.1f GB" % (have, expect / GB) if expect else "%.1f GB so far" % have
 
         cmd = [_hf_command(), "download", name] + (["--revision", revision] if revision else [])
+        for pattern in exclude if name == model_id else []:          # other formats of the same weights
+            cmd += ["--exclude", pattern]
         _stream(model_id, stop, rec, cmd, env, "downloading " + name, progress)
         if revision:                                                 # where the preflight and staging look for the pinned revision
             (cache / "refs").mkdir(parents=True, exist_ok=True)

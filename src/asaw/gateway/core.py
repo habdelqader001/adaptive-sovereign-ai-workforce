@@ -39,7 +39,7 @@ from . import __version__, install, netscan, releases, sshlink, update
 from .store import Registry, SecretStore, Sessions, read_json, write_private
 
 APPROVER_ROUTES = (
-    re.compile(r"^/api/models/(?:stage|approve|activate|reject|evaluate)$"),
+    re.compile(r"^/api/models/(?:stage|approve|activate|reject|evaluate|evaluate/search)$"),
     re.compile(r"^/api/rollback$"),
     re.compile(r"^/api/approvals/\d+/decide$"),
 )

@@ -48,6 +48,8 @@ class SourceBundle:
     base_revision: str | None = None
     base_files: dict[str, str] = field(default_factory=dict)
     recipe: dict[str, Any] | None = None          # catalog entry for this hardware
+    found: dict[str, Any] | None = None           # the source an approver chose when no trusted list had a recipe
+    recipe_note: str = ""                         # why a recipe that was found could not be used
     recipe_alternatives: list[dict[str, Any]] = field(default_factory=list)
     recipe_perf: dict[str, Any] | None = None
     recipes_commit: str | None = None
@@ -60,6 +62,15 @@ class SourceBundle:
 
     def record(self, key: str) -> SourceRecord | None:
         return next((r for r in self.records if r.key == key), None)
+
+
+def recipe_key(recipe: dict[str, Any]) -> str:
+    """The name a recipe's source goes by in the evidence."""
+    return f"recipe:{recipe['id']}" if recipe.get("origin") else f"nvidia:recipe:{recipe['id']}"
+
+
+def recipe_kind(recipe: dict[str, Any]) -> str:
+    return "backend_docs" if recipe.get("origin") else "hardware_recipe"
 
 
 def detect_backend(bundle: SourceBundle) -> tuple[str, str | None]:
@@ -124,8 +135,9 @@ class SourceCollector:
         return "third_party" if org in pubs.get("known_third_party", []) else "community"
 
     # -- collection ----------------------------------------------------------
-    def collect(self, model_id: str, revision: str | None = None) -> SourceBundle:
-        bundle = SourceBundle(model_id=model_id)
+    def collect(self, model_id: str, revision: str | None = None, found: dict[str, Any] | None = None) -> SourceBundle:
+        """`found`: a source from outside the trusted lists that the approver chose (found_recipes.search), or the recipe made from it."""
+        bundle = SourceBundle(model_id=model_id, found=found)
         org = model_id.split("/")[0]
         trust = self.publisher_trust(org)
 
@@ -240,6 +252,7 @@ class SourceCollector:
                                                trust="hardware_vendor", fetched_at=cres.fetched_at, revision=commit,
                                                status="skipped" if isinstance(catalog, dict) else "unavailable",
                                                note=note, confidence="low"))
+            self._collect_other_recipe(bundle)
             return
         matches.sort(key=lambda r: (r.get("min_vidmem_gb") == mem, (r.get("min_vidmem_gb") or 0) <= mem,
                                     r.get("min_vidmem_gb") or 0), reverse=True)
@@ -258,8 +271,37 @@ class SourceCollector:
             except yaml.YAMLError:
                 bundle.recipe_perf = None
 
+    def _collect_other_recipe(self, bundle: SourceBundle) -> None:
+        """NVIDIA has no recipe: the one an approver chose, else vLLM's own. Its settings are used, never its container."""
+        from . import found_recipes
+        if found_recipes.is_found(bundle.found):              # made earlier from a chosen source: kept when the documentation is read again
+            bundle.recipe = bundle.found
+            return
+        source, res = bundle.found, None
+        if source is None:
+            source, res = found_recipes.vllm_recipe(self.fetcher, bundle.model_id)
+        if source is None:
+            return
+        try:
+            config = json.loads(bundle.files.get("config.json") or "{}")
+        except ValueError:
+            config = {}
+        from ..inference.resources import needed_files
+        recipe, perf, why = found_recipes.as_recipe(source, bundle.model_id, needed_files(bundle.hub.get("siblings", []))[0] / 1e9,
+                                                    config if isinstance(config, dict) else {})
+        if recipe is None:
+            bundle.recipe_note = why
+            return
+        bundle.recipe, bundle.recipe_perf = recipe, perf
+        if res is None:
+            import hashlib
+            raw = str(source.get("raw") or "").encode()
+            res = FetchResult(url=source["url"], ok=True, status_code=200, content=raw, sha256=hashlib.sha256(raw).hexdigest(), fetched_at=db.now())
+        self._snapshot(bundle, recipe_key(recipe), res, recipe_kind(recipe), "backend" if source["kind"] == "vllm" else "community", None,
+                       confidence="medium", note=f"settings from {source['site']}, not from NVIDIA; risk: {source['level']}")
+
     def _collect_playbooks(self, bundle: SourceBundle) -> None:
-        if not bundle.recipe:
+        if not bundle.recipe or bundle.recipe.get("origin"):
             return
         for url in self.cfg.sources.get("nvidia_playbooks", []):
             r = self._get(url)

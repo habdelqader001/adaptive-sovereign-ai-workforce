@@ -408,7 +408,7 @@
       reason ? h("div", { class: "field" }, h("label", { for: id + "-reason" }, cfg.reasonLabel), reason) : null,
       msg);
     const d = openDialog({
-      title: cfg.title, sub: cfg.sub, body: form, dismissable: false,
+      title: cfg.title, sub: cfg.sub, cls: cfg.cls || null, body: form, dismissable: false,
       foot: [h("span", { class: "grow" }, viaGateway ? "Needs your confirmation" : "Needs the approver token"), cancel, submit]
     });
     form.addEventListener("submit", async function (ev) {

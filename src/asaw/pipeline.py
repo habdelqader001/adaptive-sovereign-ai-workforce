@@ -30,15 +30,22 @@ def _role_for(model_id: str) -> str:
     return "other"
 
 
-def document_model(model_id: str, revision: str | None = None) -> dict[str, Any]:
-    """Fetch authoritative sources, build a draft profile, register the model as 'documented'."""
+def document_model(model_id: str, revision: str | None = None, found: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Fetch authoritative sources, build a draft profile, register the model as 'documented'.
+
+    `found`: a source of run settings from outside the trusted lists that an approver chose. It is used only
+    where NVIDIA has no recipe, and it stays with the model when the documentation is read again."""
     collector = SourceCollector()
-    bundle = collector.collect(model_id, revision)
+    if found is None:
+        kept = (((registry.get(model_id) or {}).get("runtime") or {}).get("pinned_recipe")) or {}
+        found = kept if (kept.get("origin") or {}).get("kind") not in (None, "vllm") else None
+    bundle = collector.collect(model_id, revision, found)
     if not bundle.revision:
         return {"ok": False, "model_id": model_id, "errors": bundle.errors}
     hub = bundle.hub
     siblings = hub.get("siblings", [])
-    size_gb = sum((s.get("size") or 0) for s in siblings) / GB
+    needed, left_out = resources.needed_files(siblings)
+    size_gb = needed / GB
     card = hub.get("cardData") or {}
     profile = build_profile(bundle, _role_for(model_id))
     gguf = [s for s in siblings if s["rfilename"].endswith(".gguf")]
@@ -55,7 +62,7 @@ def document_model(model_id: str, revision: str | None = None) -> dict[str, Any]
          "publisher_trust": collector.publisher_trust(model_id.split("/")[0]),
          "base_model": bundle.base_model_id, "custom_code": "custom_code" in (hub.get("tags") or []),
          "recipe_id": (bundle.recipe or {}).get("id"), "recipes_commit": bundle.recipes_commit,
-         "file_count": len(siblings)},
+         "file_count": len(siblings), "download_exclude": left_out},
     )
     frozen = row["state"] in registry.REVISION_FROZEN
     if frozen and row["revision"] != bundle.revision:
@@ -95,7 +102,7 @@ def document_model(model_id: str, revision: str | None = None) -> dict[str, Any]
     return {"ok": True, "model_id": model_id, "revision": bundle.revision, "profile_version": profile.profile_version,
             "profile_status": profile.profile_status, "sources": len(bundle.records),
             "unavailable": [r.key for r in bundle.records if r.status == "unavailable"],
-            "conflicts": [c.field for c in profile.conflicts], "report": str(report), "errors": bundle.errors}
+            "recipe_note": bundle.recipe_note, "conflicts": [c.field for c in profile.conflicts], "report": str(report), "errors": bundle.errors}
 
 
 def check_compatibility(model_id: str) -> dict[str, Any]:
@@ -117,8 +124,12 @@ def check_compatibility(model_id: str) -> dict[str, Any]:
         issues += [f"memory: {r}" for r in estimate["reasons"]]
     if profile.profile_status == "quarantined":
         issues.append("prompt profile is quarantined")
+    origin = (runtime.get("pinned_recipe") or {}).get("origin") or {}
     if not runtime:
         risks.append("no verified NVIDIA DGX Spark recipe for this checkpoint and backend; a runtime must be reviewed by hand")
+    elif origin:
+        risks.append("how to run it comes from %s (%s), not from NVIDIA%s; risk of the source: %s" % (
+            origin.get("site"), origin.get("url"), "" if origin.get("on_spark") else ", and was not tested on a DGX Spark", origin.get("level")))
     meta = row["metadata"] or {}
     if meta.get("custom_code"):
         risks.append("repository ships custom Python code (trust_remote_code review needed)")

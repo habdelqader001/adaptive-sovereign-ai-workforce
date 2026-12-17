@@ -526,8 +526,8 @@ candidate from the scan to an approval request:
 1. *Without asking* (what agents may do on their own): reads its documentation and records it,
    then checks memory, license and security. The card on the page then says what the rest would
    do: the image and weights to download and their size, the free disk, the review flags, and that
-   the production model is unloaded while the candidate is measured. A model without a verified
-   NVIDIA DGX Spark recipe, or one the check refuses, stops here with the reason.
+   the production model is unloaded while the candidate is measured. A model the check
+   refuses stops here with the reason; one without a recipe goes on as described below.
 2. *After your confirmation* (an approver request, like Stage; in token mode it needs the approver
    token; review flags have to be ticked as read): downloads the container image by its pinned
    digest and the weights at the pinned revision, stages them (recorded as your decision), waits
@@ -550,6 +550,29 @@ ai-workforce models approve  <model> --approver-token "$ASAW_APPROVER_TOKEN" --r
 ai-workforce models activate <model> --approver-token "$ASAW_APPROVER_TOKEN" --reason "..."
 scripts/rollback.sh --model "why"                                              # withdraw it; back to the previous model
 ```
+
+**Where the way to run a model comes from.** Every model needs a recipe: the options the engine is
+started with. They are looked for in this order:
+
+1. NVIDIA's recipe catalog, for exactly this checkpoint on a DGX Spark.
+2. vLLM's own recipe collection (recipes.vllm.ai), without asking: vLLM is the engine that runs here. Its
+   variant for the DGX Spark is used when there is one.
+3. Other places, **only after you approve the search**: model pages on Hugging Face, projects on GitHub, the
+   NVIDIA developer forum and the vLLM forum (`recipe_search` in `config/trusted_sources.yaml`), and one public
+   page of your own if you name it. Only the model's name is sent. This is not a search of the whole web, which
+   would need an account with a search service.
+
+After a search you get a list of sources **from lowest to highest risk**, each with its reasons: who wrote it,
+whether it is about a DGX Spark, its age, and what it asks for that is refused. You choose one and confirm; the
+download, the tests and the approval request follow as for any other model. If it does not work out, choose
+another. The rating is a rule of thumb from those facts, not a security review of the page.
+
+Whichever source is used, it decides little. Only known options are taken from a page, each with a value of the
+expected form (`OPTIONS` in `cookbooks/found_recipes.py`); anything that runs code, opens files or asks for more
+rights is left out and shown as left out. The container is always an official one: the production model's, when
+it can run the new model, else the newest vLLM image from NVIDIA's own Spark recipes. Its isolation and its share
+of the memory are set here. Text from a page is never given to a model. A model with such a recipe carries the
+review flag "not from NVIDIA" up to its approval.
 
 ## Cookbook-aware prompt profiles
 

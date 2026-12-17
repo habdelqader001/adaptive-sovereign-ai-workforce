@@ -294,6 +294,12 @@ def model_unload() -> dict[str, Any]:
 class EvaluateRef(BaseModel):
     model: str
     reason: str | None = None
+    source: str | None = None        # the recipe source that was chosen, when the model needed a search
+
+
+class RecipeSearch(BaseModel):
+    model: str
+    page: str | None = None          # a public page to read as well
 
 
 @app.post("/api/models/evaluate/prepare", dependencies=[Depends(require_api)])
@@ -307,7 +313,15 @@ def model_evaluate_prepare(ref: EvaluateRef) -> dict[str, Any]:
 def model_evaluate(ref: EvaluateRef, actor: str = Depends(require_approver)) -> dict[str, Any]:
     """The approver's decision: download, stage, measure and request approval. Approving and activating stay separate."""
     from ..evaluation import onboard
-    return _guard(onboard.start, ref.model, actor, ref.reason)
+    return _guard(onboard.start, ref.model, actor, ref.reason, ref.source)
+
+
+@app.post("/api/models/evaluate/search")
+def model_evaluate_search(ref: RecipeSearch, actor: str = Depends(require_approver)) -> dict[str, Any]:
+    """The approver's yes to a search outside the trusted lists, for how to run a model neither NVIDIA nor vLLM
+    has a recipe for. Sends out the model's name only. Downloads no weights and no container."""
+    from ..evaluation import onboard
+    return _guard(onboard.search, ref.model, actor, ref.page or "")
 
 
 @app.post("/api/models/evaluate/stop", dependencies=[Depends(require_api)])

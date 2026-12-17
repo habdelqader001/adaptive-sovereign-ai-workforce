@@ -197,3 +197,13 @@
 .note .card-head .tag { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #mem-try-card form .searchbox { min-width: 0; }
 #mem-try-card form .searchbox > input { width: 100%; }
+
+/* sources of run settings, lowest risk first */
+.src-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--r-2); }
+.src-list > li { padding: var(--sp-3); }
+.src-list > li + li { border-top: 1px solid var(--line); }
+.src-list > li:has(input[type="radio"]:checked) { background: var(--surface-2); }
+.src-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem var(--sp-3); }
+.src-note { color: var(--warn); }
+.src-more { display: flex; flex-direction: column; align-items: flex-start; gap: 0.375rem; margin: 0.5rem 0 0 1.5rem; }
+.src-more > .det { width: 100%; }

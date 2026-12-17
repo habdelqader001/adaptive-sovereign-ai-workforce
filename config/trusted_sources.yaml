@@ -52,6 +52,18 @@ nvidia_recipes:
   branch: main
   catalog: catalog.json
 
+# vLLM's own recipe collection: looked in when NVIDIA has no recipe for a checkpoint.
+vllm_recipes:
+  url: https://recipes.vllm.ai
+
+# Searched only after the approver said yes, when neither of the two above has a recipe. Besides these
+# forums (Discourse sites with a public search) it reads Hugging Face and GitHub. Only the model's name
+# is sent. `spark: true`: the forum is about NVIDIA's own hardware.
+recipe_search:
+  forums:
+    - {host: forums.developer.nvidia.com, name: NVIDIA developer forum, spark: true}
+    - {host: discuss.vllm.ai, name: vLLM forum}
+
 # NVIDIA DGX Spark playbook pages (markdown renditions).
 nvidia_playbooks:
   - https://build.nvidia.com/spark/vllm.md

@@ -15,7 +15,7 @@ from typing import Any
 from ..config import settings
 from ..schemas import Conflict, Evidence, ModelPromptProfile
 from .sanitizer import scan_untrusted, validate_identifier, validate_sampling, worst_severity
-from .sources import SourceBundle, detect_backend
+from .sources import SourceBundle, detect_backend, recipe_key, recipe_kind
 from .template_analysis import analyze_template
 
 RUNTIME_FLAGS_OF_INTEREST = [
@@ -130,8 +130,8 @@ def build_profile(bundle: SourceBundle, intended_role: str = "other") -> ModelPr
     if lic:
         ev("license", "hub:model_info", "hub_metadata", f"license={lic}")
     if backend_version:
-        ev("backend_version", f"nvidia:recipe:{bundle.recipe['id']}" if bundle.recipe else "inference",
-           "hardware_recipe", f"backend_version={backend_version}")
+        ev("backend_version", recipe_key(bundle.recipe) if bundle.recipe else "inference",
+           recipe_kind(bundle.recipe) if bundle.recipe else "hardware_recipe", f"backend_version={backend_version}")
     else:
         ev("backend", "inference", "inference", f"backend guessed as {backend} from library/card; no pinned version",
            "low")
@@ -149,7 +149,7 @@ def build_profile(bundle: SourceBundle, intended_role: str = "other") -> ModelPr
         ev("quantization", "repo:config.json", "model_config", f"quantization_config={quant}")
     if bundle.recipe and (bundle.recipe.get("precision")):
         quant = f"{bundle.recipe['precision']}" + (f" ({quant})" if quant else "")
-        ev("quantization", f"nvidia:recipe:{bundle.recipe['id']}", "hardware_recipe", f"precision={bundle.recipe['precision']}")
+        ev("quantization", recipe_key(bundle.recipe), recipe_kind(bundle.recipe), f"precision={bundle.recipe['precision']}")
     if not quant and hub.get("gguf"):
         quant = "gguf"
     prof.quantization = quant
@@ -203,19 +203,21 @@ def build_profile(bundle: SourceBundle, intended_role: str = "other") -> ModelPr
     card_cmds = parse_serve_commands(bundle.files.get("README.md", ""))
     recipe_flags = recipe_cmds[0]["flags"] if recipe_cmds else {}
     card_flags = card_cmds[0]["flags"] if card_cmds else {}
-    recipe_key = f"nvidia:recipe:{bundle.recipe['id']}" if bundle.recipe else None
+    from_nvidia = bool(bundle.recipe) and not bundle.recipe.get("origin")
+    source_key = recipe_key(bundle.recipe) if bundle.recipe else None
     chosen_flags = recipe_flags or card_flags
-    chosen_key = recipe_key if recipe_flags else ("repo:README.md" if card_flags else None)
-    chosen_kind = "hardware_recipe" if recipe_flags else "model_card"
+    chosen_key = source_key if recipe_flags else ("repo:README.md" if card_flags else None)
+    chosen_kind = recipe_kind(bundle.recipe) if recipe_flags else "model_card"
     for flag in RUNTIME_FLAGS_OF_INTEREST:
         a, b = recipe_flags.get(flag), card_flags.get(flag)
         if a is not None and b is not None and str(a) != str(b):
             is_parser = flag in ("--tool-call-parser", "--reasoning-parser")
             prof.conflicts.append(Conflict(
-                field=f"runtime.{flag}", values=[{"source": recipe_key, "value": a}, {"source": "repo:README.md", "value": b}],
-                resolution=("The NVIDIA recipe for this exact hardware and container wins for server flags; the model "
-                            "card example targets a different machine and image."
-                            + (" The parser choice is confirmed by a live tool-call test." if is_parser else "")),
+                field=f"runtime.{flag}", values=[{"source": source_key, "value": a}, {"source": "repo:README.md", "value": b}],
+                resolution=(("The NVIDIA recipe for this exact hardware and container wins for server flags; the model "
+                             "card example targets a different machine and image.") if from_nvidia else
+                            "The recipe that was chosen for this model wins over the example on the model card.")
+                            + (" The parser choice is confirmed by a live tool-call test." if is_parser else ""),
                 chosen=a, needs_live_test=is_parser))
 
     image = (bundle.recipe or {}).get("runtime", {}).get("image")
