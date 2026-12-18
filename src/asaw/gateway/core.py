@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from . import __version__, install, netscan, releases, sshlink, update
+from . import __version__, appupdate, install, netscan, releases, sshlink, update
 from .store import Registry, SecretStore, Sessions, read_json, write_private
 
 APPROVER_ROUTES = (
@@ -58,7 +58,7 @@ UPDATE_TIMEOUT = 8 * 60    # how long the gateway watches an update before it sa
 UPDATE_PIP_TIMEOUT = 25 * 60   # ...when the update also installs Python packages
 UPDATE_PEEK_EVERY = 600    # with a dashboard page open, the connected Spark is compared with this computer this often (seconds)
 UPDATE_SHOWN_FOR = 3600    # how long the outcome of the last update is offered to the dashboard
-FEATURES = ("install", "remote_dir", "auto_setup", "restart", "update", "releases")
+FEATURES = ("install", "remote_dir", "auto_setup", "restart", "update", "releases", "app_update")
 
 
 def is_approver_route(path: str) -> bool:
@@ -124,6 +124,8 @@ class Gateway:
         self._update_result: Optional[dict] = kept if isinstance(kept, dict) else None   # how the last update ended, until the dashboard has shown it
         self.releases = releases.Releases(root)
         self.switcher: Optional[Callable[[str], None]] = None     # starts the gateway again from another version (server.serve sets it)
+        self.port: Optional[int] = None                              # where it listens (server.serve sets it)
+        self.app_update = appupdate.AppUpdater(root, self.releases, self.log)   # the Mac app, when the gateway runs from it
 
     # ------------------------------------------------------------------ small helpers
     def _blank(self, auto: bool = True) -> Dict[str, Any]:
@@ -218,6 +220,7 @@ class Gateway:
             last = self._update_result
             base["last_update"] = dict(last) if last and time.time() - last.get("at", 0) < UPDATE_SHOWN_FOR else None
         base["releases"] = self.versions()
+        base["app_update"] = self.app_update.status()
         base["sparks"] = self.candidates()
         base["last"] = self.registry.last
         return base
@@ -1533,6 +1536,7 @@ class Gateway:
                    dashboard={"version": mine, "working_copy": working, "behind": bool(not working and own and releases.newer(latest, mine))})
         if full:
             out["items"] = known
+            out["mac_app"] = self.app_update.status()
         return out
 
     def _release_of(self, build: Optional[str], known: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
@@ -1772,10 +1776,32 @@ class Gateway:
                             % (name, timeout // 60), {"unknown": True, "changed": state.get("changed")})
 
     # ------------------------------------------------------------------ keeping the connection up
+    def busy(self) -> bool:
+        with self._lock:
+            return self.conn["state"] in ("installing", "updating", "restarting")
+
+    def app_tick(self) -> None:
+        """The Mac app looks for a newer version of itself, also with no dashboard page open, and puts it in place
+        when nothing is under way and nobody uses the dashboard."""
+        if self.app_update.app is None or self._closing:
+            return
+        try:
+            self.releases_if_due()
+            self.app_update.tick(self.busy(), time.time() - self._page_seen > appupdate.IDLE, self.port)
+        except Exception as exc:                                       # an update must never take the gateway down
+            self.log("app_update_failed", error="%s: %s" % (type(exc).__name__, exc))
+
+    def app_update_now(self) -> str:
+        return self.app_update.now(self.busy(), self.port)
+
     def watch(self) -> None:
         """Runs for the life of the gateway: when the tunnel dies, find the Spark again and reopen it."""
+        ticks = 0
         while not self._closing:
             self._sleep(2)
+            ticks += 1
+            if ticks % (appupdate.TICK_EVERY // 2) == 5:
+                self.app_tick()
             with self._lock:
                 broken = self.conn["state"] == "connected" and (self._tunnel is None or not self._tunnel.alive())
                 spark = (self.conn.get("spark") or {}).get("id")

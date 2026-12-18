@@ -3,6 +3,14 @@
 Each version's points are shown in the dashboard under Versions. They are written for the person who
 runs a Spark, not for the one who wrote the code.
 
+## 0.5.0
+
+- The Mac app updates itself. When a new version is published, it downloads it and checks it: signed by the publisher,
+  made by the same developer, accepted by Apple. It then restarts as that version once the dashboard has not been used for
+  ten minutes, or right away when you choose Update in its menu or under Versions. You can turn this off under Versions.
+- If a new version does not start, the app goes back to the one before by itself and does not try that version again.
+- Coming from 0.4.0: choose "Update the dashboard to 0.5.0" under Versions once. After that the app keeps itself up to date.
+
 ## 0.4.0
 
 - The dashboard can be a Mac app: double-click it and the dashboard opens, without Terminal and with Python included. Its

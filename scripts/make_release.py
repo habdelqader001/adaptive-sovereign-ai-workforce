@@ -8,7 +8,8 @@
 The version is the one in src/asaw/version.py and its notes are the points under "## <version>" in
 CHANGELOG.md. Only committed files are taken. `publish` also wants the commit to be on GitHub with
 its tests passed there. When GitHub has made the signed Mac app of that commit (the workflow "mac
-app", started with "signed"), the release gets that too; without it, it has no Mac app.
+app", started with "signed"), the release gets that too, with its zip and that zip's SHA-256 in the
+signed release.json, so that installed Mac apps can update themselves; without it, it has no Mac app.
 
 The signing key is what makes a Spark accept a version, so it never belongs in the repository, on a
 Spark or in GitHub's settings. It is kept in ~/.config/asaw-release/signing_key (or where
@@ -34,13 +35,14 @@ from typing import Dict, List, Optional
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from asaw.gateway import install, releases, update            # noqa: E402
+from asaw.gateway import appupdate, install, releases, update            # noqa: E402
 
 KEY = Path(os.environ.get("ASAW_RELEASE_KEY") or Path.home() / ".config" / "asaw-release" / "signing_key")
 DASHBOARD = "dashboard.tar.gz"                                 # what a new user downloads: the whole project
 DASHBOARD_FOLDER = "sovereign-ai-dashboard"
 WORKFLOW = "tests.yml"
 MAC_WORKFLOW, MAC_ARTIFACT, MAC_APP = "mac-app.yml", "mac-app-signed", "Sovereign-AI-Workforce.dmg"
+MAC_ZIP, MAC_BUNDLE_ID = appupdate.ZIP, "ai.sovereign.workforce.dashboard"
 
 
 class Stop(Exception):
@@ -111,25 +113,32 @@ def build(root: Path, out: Path, key: Path, signers: Optional[Path] = None) -> D
         doc = {"app": "asaw", "schema": releases.SCHEMA, "version": version, "commit": commit, "created": when, "notes": notes_of(tree, version),
                "build": update.build_id({item: entry["sha"] for item, entry in files.items()}),
                "archive": {"name": releases.ARCHIVE, "sha256": hashlib.sha256(archive).hexdigest(), "size": len(archive)}, "files": files}
-        text = (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode("utf-8")
-        (out / releases.MANIFEST).write_bytes(text)
-        done = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", releases.NAMESPACE], input=text, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if done.returncode != 0:
-            raise Stop("Signing failed: %s" % done.stderr.decode("utf-8", "replace").strip()[-300:])
-        (out / releases.SIGNATURE).write_bytes(done.stdout)
+        text = sign_manifest(out, doc, key, signers or tree / "src" / "asaw" / "gateway" / "release_signers")
         run(["git", "archive", "--format=tar.gz", "--prefix=%s/" % DASHBOARD_FOLDER, "-o", str(out / DASHBOARD), "HEAD"], root)
-        # the way a dashboard will look at it, with the keys that this very version carries
-        if not releases.signed(text, done.stdout, signers or tree / "src" / "asaw" / "gateway" / "release_signers"):
-            raise Stop("A dashboard would not accept this signature: the key is not the one in src/asaw/gateway/release_signers.")
         check = Path(name) / "check"
         check.mkdir()
         releases.unpack(out / releases.ARCHIVE, releases.read_manifest(text, version), check)
     return doc
 
 
+def sign_manifest(out: Path, doc: Dict[str, object], key: Path, signers: Path) -> bytes:
+    """Write release.json and its signature, and look at it the way a dashboard will, with the keys this version carries."""
+    text = (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode("utf-8")
+    done = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", releases.NAMESPACE], input=text, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if done.returncode != 0:
+        raise Stop("Signing failed: %s" % done.stderr.decode("utf-8", "replace").strip()[-300:])
+    if not releases.signed(text, done.stdout, signers):
+        raise Stop("A dashboard would not accept this signature: the key is not the one in src/asaw/gateway/release_signers.")
+    (out / releases.MANIFEST).write_bytes(text)
+    (out / releases.SIGNATURE).write_bytes(done.stdout)
+    releases.read_manifest(text, str(doc["version"]))
+    return text
+
+
 def mac_app(root: Path, out: Path, doc: Dict[str, object]) -> Optional[Path]:
     """The disk image of the Mac app that GitHub made from this very commit, when Apple has checked it and the
-    dashboard in it is the one that was signed here. None when there is none."""
+    dashboard in it is the one that was signed here. None when there is none. Its zip, when the run made one,
+    is checked the same way and goes into `doc` as "mac" (re-signed by the caller)."""
     runs = json.loads(run(["gh", "run", "list", "--repo", releases.REPOSITORY, "--commit", str(doc["commit"]), "--workflow", MAC_WORKFLOW,
                            "--event", "workflow_dispatch", "--status", "success", "--json", "databaseId"], root))
     for item in runs:
@@ -140,8 +149,29 @@ def mac_app(root: Path, out: Path, doc: Dict[str, object]) -> Optional[Path]:
         except Stop:
             continue                                           # that run made a test image
         check_mac_app(place / MAC_APP, doc, root)
+        if (place / MAC_ZIP).is_file():
+            check_mac_zip(place / MAC_ZIP, doc, root)
+            data = (place / MAC_ZIP).read_bytes()
+            doc["mac"] = {"name": MAC_ZIP, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "bundle_id": MAC_BUNDLE_ID}
         return place / MAC_APP
     return None
+
+
+def check_mac_zip(zipped: Path, doc: Dict[str, object], root: Path) -> None:
+    """The app an installed app will update itself to: stapled, accepted by macOS, this version, these files."""
+    with tempfile.TemporaryDirectory(prefix="asaw-zip-") as look:
+        run(["ditto", "-x", "-k", str(zipped), look], root)
+        app = Path(look) / appupdate.APP_NAME
+        if sorted(p.name for p in Path(look).iterdir()) != [appupdate.APP_NAME]:
+            raise Stop("The Mac app's zip holds something else than the app. Nothing was published.")
+        run(["xcrun", "stapler", "validate", str(app)], root)
+        run(["codesign", "--verify", "--deep", "--strict", str(app)], root)
+        run(["spctl", "--assess", "--type", "execute", str(app)], root)
+        if appupdate.info_of(app).get("CFBundleShortVersionString") != doc["version"]:
+            raise Stop("The Mac app's zip is not version %s. Nothing was published." % doc["version"])
+        wrong = releases.differs(app / "Contents" / "Resources" / "app", doc)       # type: ignore[arg-type]
+    if wrong:
+        raise Stop("The Mac app's zip does not hold the files of this version (%s). Nothing was published." % wrong)
 
 
 def check_mac_app(dmg: Path, doc: Dict[str, object], root: Path) -> None:
@@ -169,13 +199,16 @@ def publish(root: Path, out: Path, doc: Dict[str, object], yes: bool) -> None:
     for note in doc["notes"]:                                  # type: ignore[attr-defined]
         print("  - " + note)
     image = mac_app(root, out, doc)
-    print("With the Mac app." if image else "Without a Mac app: GitHub has made no signed one from this commit (gh workflow run %s -f signed=true)." % MAC_WORKFLOW)
+    if image and doc.get("mac"):
+        sign_manifest(out, doc, KEY, releases.SIGNERS)        # now with the zip's SHA-256 in it
+    print(("With the Mac app%s." % (", which installed apps update themselves to" if doc.get("mac") else " (no zip: installed apps do not update themselves to it)")) if image else "Without a Mac app: GitHub has made no signed one from this commit (gh workflow run %s -f signed=true)." % MAC_WORKFLOW)
     if not yes and input("Type the version to publish it: ").strip() != version:
         raise Stop("Nothing was published.")
     notes = out / "notes.md"
     notes.write_text("".join("- %s\n" % note for note in doc["notes"]), encoding="utf-8")       # type: ignore[attr-defined]
     print(run(["gh", "release", "create", tag, "--repo", releases.REPOSITORY, "--target", commit, "--title", tag, "--notes-file", str(notes)]
-              + [str(out / item) for item in (releases.MANIFEST, releases.SIGNATURE, releases.ARCHIVE, DASHBOARD)] + ([str(image)] if image else []), root))
+              + [str(out / item) for item in (releases.MANIFEST, releases.SIGNATURE, releases.ARCHIVE, DASHBOARD)] + ([str(image)] if image else [])
+              + ([str(image.parent / MAC_ZIP)] if image and doc.get("mac") else []), root))
 
 
 def main() -> int:

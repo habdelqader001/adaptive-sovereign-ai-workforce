@@ -19,8 +19,20 @@
     if (on) return versionNewer(v.latest, on) ? String(v.latest) : null;
     return v.dashboard && v.dashboard.working_copy ? null : String(v.latest);
   }
+  // The Mac app replaces itself with newer versions (gateway/appupdate.py); null when the dashboard does not run from it.
+  function gwMacApp() { const a = gw.info && gw.info.app_update; return a && a.app ? a : null; }
+  function gwMacAppWords(a) {
+    if (!a.can) return a.why_not || "It does not update itself.";
+    if (a.state === "downloading") return "Downloading version " + (a.available || "") + "…";
+    if (a.state === "installing") return "Restarting as version " + (a.ready || a.available || "") + "…";
+    if (a.state === "failed" && a.error) return a.error;
+    if (a.state === "ready" && a.ready) return "Version " + a.ready + " is ready. " + (a.auto ? "It is put in place once the dashboard has not been used for ten minutes." : "");
+    if (a.available) return "Version " + a.available + " is out." + (a.auto ? " It is downloaded by itself." : "");
+    return a.auto ? "Up to date. It updates itself." : "Up to date.";
+  }
   function gwDashboardFact() {
-    const d = gwVersions().dashboard;
+    const d = gwVersions().dashboard, a = gwMacApp();
+    if (a) return ["Mac app version", h("span", { class: "stack" }, h("span", null, a.version || "unknown"), h("span", { class: "xs muted" }, gwMacAppWords(a)))];
     if (!gwHas("releases") || !d) return null;
     return ["Dashboard version", h("span", { class: "stack" }, h("span", null, d.version || "unknown"),
       d.working_copy ? h("span", { class: "xs muted" }, "runs from your working copy of the project") : d.behind ? h("span", { class: "xs muted" }, "version " + gwVersions().latest + " is out") : null)];
@@ -50,7 +62,27 @@
     }
     function draw() {
       const items = Array.isArray(data.items) ? data.items : [], dash = data.dashboard || {}, conn = gwConn().state === "connected";
-      const move = dash.behind ? btn("Update the dashboard to " + data.latest, null, { cls: "sm", id: "versions-dashboard" }) : null;
+      const mac = data.mac_app && data.mac_app.app ? data.mac_app : null, macBusy = mac && (mac.state === "downloading" || mac.state === "installing");
+      const macNow = mac && mac.can && mac.available && !macBusy ? btn((mac.state === "ready" ? "Restart as version " : "Update the app to ") + mac.available, null, { cls: "sm primary", id: "versions-app" }) : null;
+      if (macNow) macNow.addEventListener("click", async function () {
+        if (locked(macNow)) return;
+        lock(macNow, true); msg.textContent = "";
+        try {
+          const r = await gwCall("/gateway/app-update/now", {}, 30000);
+          notify("info", r.next === "installing" ? "The app is restarting as version " + mac.available + ". This page finds it again by itself."
+            : "Version " + mac.available + " of the app is downloading. The app restarts as that version when it is ready.");
+          d.close(); setTimeout(gwRefresh, 4000);
+        } catch (err) { msg.textContent = gwErr(err); lock(macNow, false); }
+      });
+      const macAuto = h("input", { type: "checkbox", id: "versions-app-auto" });
+      if (mac) {
+        macAuto.checked = mac.auto !== false;
+        macAuto.disabled = !mac.can;
+        macAuto.addEventListener("change", async function () {
+          try { mac.auto = (await gwCall("/gateway/app-update/auto", { on: macAuto.checked })).auto; } catch (err) { macAuto.checked = !macAuto.checked; msg.textContent = gwErr(err); }
+        });
+      }
+      const move = dash.behind && !(mac && mac.can) ? btn("Update the dashboard to " + data.latest, null, { cls: "sm", id: "versions-dashboard" }) : null;
       if (move) move.addEventListener("click", async function () {
         if (locked(move)) return;
         lock(move, true); msg.textContent = "";
@@ -67,10 +99,13 @@
         data.error && data.trusted !== false ? callout("warn", h("p", null, h("strong", null, "The last check did not work. "), String(data.error) + (items.length ? " The versions below are the ones known from before." : ""))) : null,
         (data.refused || []).length ? callout("bad", [h("p", null, h("strong", null, "Not offered, because it could not be trusted:")), ul(data.refused.map(function (r) { return String(r.why); }), "tight small")]) : null,
         kv([["On " + (conn ? gwSparkName() : "the Spark"), !conn ? h("span", { class: "muted" }, "not connected") : gwSparkVersion() ? "version " + gwSparkVersion() : h("span", { class: "muted" }, gwUpdateHint() ? "not a published version" : "being compared…")],
-          ["This dashboard", h("span", { class: "row wrap" }, h("span", null, "version " + (dash.version || "unknown") + (dash.working_copy ? ", from your working copy of the project" : "")), move)]]),
+          mac ? ["This Mac app", h("span", { class: "stack" }, h("span", { class: "row wrap" }, h("span", null, "version " + (mac.version || "unknown")), macNow), h("span", { class: "xs muted" }, gwMacAppWords(mac)))]
+            : ["This dashboard", h("span", { class: "row wrap" }, h("span", null, "version " + (dash.version || "unknown") + (dash.working_copy ? ", from your working copy of the project" : "")), move)]]),
         items.length ? h("ul", { class: "vers plain" }, items.map(row)) : data.error || data.trusted === false ? null : muted(data.checked ? "No version has been published yet." : "GitHub has not been asked yet. Check now does that."),
         h("label", { class: "check", for: "versions-auto" }, auto, h("span", { class: "stack" }, h("span", null, "Look for new versions by itself"),
-          h("span", { class: "xs muted" }, "This computer asks GitHub every six hours while the dashboard is open. Nothing is installed without your confirmation."))),
+          h("span", { class: "xs muted" }, mac ? "This computer asks GitHub every six hours. Nothing is installed on a Spark without your confirmation." : "This computer asks GitHub every six hours while the dashboard is open. Nothing is installed without your confirmation."))),
+        mac ? h("label", { class: "check", for: "versions-app-auto" }, macAuto, h("span", { class: "stack" }, h("span", null, "Update the Mac app by itself"),
+          h("span", { class: "xs muted" }, "A new version is downloaded and checked: signed by the publisher, the same developer, accepted by Apple. The app then restarts as that version once the dashboard has not been used for ten minutes, or when you choose Update."))) : null,
         data.checked ? h("p", { class: "xs muted" }, "Last checked ", timeEl(new Date(data.checked * 1000).toISOString(), true), ".") : null
       ]);
     }

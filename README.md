@@ -104,12 +104,16 @@ menu bar shows which Spark is connected and has Open Dashboard and Quit; quittin
 started, and work on the Spark goes on. It runs on macOS 13 or later, on Apple silicon and Intel. The first
 time, macOS asks whether it may find devices on the local network: without that it cannot reach a Spark.
 
-Nothing inside the app ever changes. Newer versions of the dashboard come as before, through
-**Versions…**, and are kept in the gateway's private folder.
+The app updates itself. When a new version is published, it downloads it and checks that the release is signed by
+the publisher, that the app is signed by the same Apple developer and that Apple accepted it. It then restarts as that
+version once the dashboard has not been used for ten minutes, or right away from **Update to Version …** in its menu
+or **Versions…** in the dashboard. If the new version does not start, the old app comes back by itself. Nothing
+inside an app ever changes: the whole app is replaced. A test build, an app on the disk image and an app this user may
+not change do not update themselves. This can be turned off under **Versions…**.
 
 ```bash
 scripts/build_mac_app.py --no-dmg                                              # build it and try it on this Mac
-packaging/mac/check_app.py "dist/v0.4.0/Sovereign AI Workforce.app"            # start it, look, quit it
+packaging/mac/check_app.py "dist/v0.5.0/Sovereign AI Workforce.app"            # start it, look, quit it
 ```
 
 For other people it must be signed with a *Developer ID Application* certificate (Apple Developer Program)
@@ -119,7 +123,7 @@ needs for that is put there once, and again when the certificate or the key is r
 
 ```bash
 gh workflow run mac-app.yml -f signed=true                                     # after the commit was pushed
-scripts/make_release.py publish                                                # adds that image to the release
+scripts/make_release.py publish                                                # adds that image, and the zip apps update themselves from
 ```
 
 Before it is published, the image is compared with the signed list of the version. Do not make it on a

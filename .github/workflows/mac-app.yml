@@ -7,7 +7,8 @@ name: mac app
 #   MAC_NOTARY_KEY            an App Store Connect API key for notarization (.p8), as text
 #   MAC_NOTARY_KEY_ID         its key ID
 #   MAC_NOTARY_ISSUER         its issuer ID
-# scripts/make_release.py publish then adds the signed image of the same commit to the release.
+# scripts/make_release.py publish then adds the signed image of the same commit to the release, and
+# the zip of the same app, which installed apps download to update themselves.
 on:
   push:
     branches: [main]
@@ -58,6 +59,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.signed && 'mac-app-signed' || 'mac-app-test' }}
-          path: dist/app/Sovereign-AI-Workforce.dmg
+          path: |
+            dist/app/Sovereign-AI-Workforce.dmg
+            dist/app/Sovereign-AI-Workforce.zip
           if-no-files-found: error
           retention-days: 30

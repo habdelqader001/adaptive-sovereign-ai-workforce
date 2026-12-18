@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the Mac app and its disk image: dist/v<version>/Sovereign-AI-Workforce.dmg
+"""Make the Mac app and its disk image: dist/v<version>/Sovereign-AI-Workforce.dmg (and .zip)
 
     scripts/build_mac_app.py --no-dmg                 only the app, to try it on this Mac (signed "ad hoc")
     scripts/build_mac_app.py                          the app and its disk image, still for testing
@@ -12,6 +12,9 @@ The app is packaging/mac/main.swift (the menu bar icon) around two folders:
   Resources/python   Python, so that nothing has to be installed first: the builds of
                      astral-sh/python-build-standalone named below, checked against their SHA-256,
                      without the parts the dashboard has no use for, for Apple silicon and Intel in one
+
+Next to the disk image it makes Sovereign-AI-Workforce.zip, the same app (stapled once Apple has checked
+it): installed apps download that to replace themselves (src/asaw/gateway/appupdate.py).
 
 It needs Xcode or its Command Line Tools (swiftc, lipo, codesign, hdiutil, notarytool).
 
@@ -43,6 +46,7 @@ from asaw.gateway import install, releases                    # noqa: E402
 
 NAME = "Sovereign AI Workforce"
 DMG = "Sovereign-AI-Workforce.dmg"
+ZIP = "Sovereign-AI-Workforce.zip"                             # what an installed app downloads to update itself
 BUNDLE_ID = "ai.sovereign.workforce.dashboard"                 # macOS remembers permissions under this name: never change it
 OLDEST_MACOS = "13.0"
 CACHE = Path(os.environ.get("ASAW_BUILD_CACHE") or Path.home() / ".cache" / "asaw-build" / "python")
@@ -259,6 +263,11 @@ def build(out: Path, identity: str = "-", profile: Optional[str] = None, entitle
         run(["codesign", "--force", "--sign", identity, "--timestamp", dmg])
     if profile:
         notarize(dmg, profile, keychain)
+        run(["xcrun", "stapler", "staple", app])               # Apple's ticket for the app itself, from the same check
+    zipped = out / ZIP
+    if zipped.exists():
+        zipped.unlink()
+    run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, zipped])
     return dmg
 
 

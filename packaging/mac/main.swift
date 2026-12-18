@@ -2,9 +2,10 @@
 // and stops the gateway again. The dashboard itself is the Python code in Resources/app, run by the
 // Python in Resources/python; this program only starts and watches it.
 //
-// Nothing inside the app ever changes. New versions of the dashboard are signed releases that the
-// gateway keeps in its own private folder and starts by itself (src/asaw/gateway/releases.py), so the
-// app's signature stays whole and the app rarely has to be downloaded again.
+// Nothing inside the app ever changes. A newer version replaces the whole app: the gateway downloads
+// it, checks it (the publisher's release signature, the same Apple developer, Apple's own check) and
+// has a helper put it in this one's place and open it (src/asaw/gateway/appupdate.py). Opened that
+// way ("--updated"), the app starts the gateway without opening the browser again.
 
 import AppKit
 import Network
@@ -33,6 +34,8 @@ struct Status {
     var state = ""
     var spark = ""
     var message = ""
+    var update = ""          // the app's own update: "", downloading, ready, installing
+    var newer = ""           // a newer version of the app that this one can become
 }
 
 /// The gateway's command line and its side door for this user's own programs (control.key).
@@ -106,8 +109,11 @@ final class Gateway {
             guard let answer, let pid = answer["pid"] as? Int else { return done(nil) }
             let connection = answer["connection"] as? [String: Any] ?? [:]
             let spark = connection["spark"] as? [String: Any] ?? [:]
+            let mine = answer["app_update"] as? [String: Any] ?? [:]
+            let can = mine["can"] as? Bool ?? false
             done(Status(pid: Int32(pid), state: connection["state"] as? String ?? "", spark: spark["name"] as? String ?? "",
-                        message: connection["message"] as? String ?? ""))
+                        message: connection["message"] as? String ?? "", update: can ? mine["state"] as? String ?? "" : "",
+                        newer: can ? (mine["ready"] as? String ?? mine["available"] as? String ?? "") : ""))
         }
     }
 
@@ -118,6 +124,11 @@ final class Gateway {
         guard let real = realpath(Bundle.main.bundlePath, nil) else { return false }      // both as the system itself writes them
         defer { free(real) }
         return String(cString: buffer).hasPrefix(String(cString: real) + "/")
+    }
+
+    /// The new version of the app takes this one's place now (downloaded first when it is not yet).
+    func updateNow(_ done: @escaping (Bool) -> Void) {
+        ask("POST", "/gateway/control/app-update") { answer in done(answer != nil) }
     }
 
     func stop(_ done: @escaping () -> Void) {
@@ -195,6 +206,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
     private let networkLine = NSMenuItem(title: "Allow Local Network Access…", action: #selector(openPrivacySettings), keyEquivalent: "")
     private let openLine = NSMenuItem(title: "Open Dashboard", action: #selector(openDashboard), keyEquivalent: "o")
+    private let updateLine = NSMenuItem(title: "Update", action: #selector(updateNow), keyEquivalent: "")
     private var opening = false
     private var quitting = false
 
@@ -206,7 +218,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = makeMenu()
         network.watch()
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.refresh() }
-        openDashboard()
+        if CommandLine.arguments.contains("--updated") { startQuietly() } else { openDashboard() }
+    }
+
+    /// After an update: the browser that was open finds the gateway again by itself.
+    private func startQuietly() {
+        opening = true
+        statusLine.title = "Starting…"
+        gateway.run("start") { [weak self] worked, said in
+            guard let self else { return }
+            self.opening = false
+            self.refresh()
+            if !worked { self.couldNotStart(said) }
+        }
     }
 
     /// Opening the app again while it runs opens the dashboard again.
@@ -238,8 +262,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         statusLine.isEnabled = false
         networkLine.isHidden = true
+        updateLine.isHidden = true
         menu.addItem(statusLine)
         menu.addItem(networkLine)
+        menu.addItem(updateLine)
         menu.addItem(.separator())
         menu.addItem(openLine)
         menu.addItem(.separator())
@@ -271,6 +297,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func show(_ status: Status?) {
         statusLine.title = words(for: status)
+        let newer = status?.newer ?? "", update = status?.update ?? ""
+        updateLine.isHidden = newer.isEmpty
+        updateLine.isEnabled = update != "downloading" && update != "installing" && !busyStates.contains(status?.state ?? "")
+        updateLine.title = update == "downloading" ? "Downloading Version \(newer)…"
+            : update == "installing" ? "Installing Version \(newer)…" : "Update to Version \(newer)"
         item.button?.appearsDisabled = status == nil
         item.button?.toolTip = "\(appName): \(statusLine.title)"
     }
@@ -319,6 +350,22 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.addButton(withTitle: "OK")
         alert.addButton(withTitle: "Show Log")
         if alert.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([gateway.log]) }
+    }
+
+    @objc private func updateNow() {
+        updateLine.isEnabled = false
+        gateway.updateNow { [weak self] worked in
+            guard let self else { return }
+            if !worked {
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.messageText = "The app could not be updated now"
+                alert.informativeText = "Open the dashboard and look under Versions for the reason."
+                alert.addButton(withTitle: "OK")
+                alert.runModal()
+            }
+            self.refresh()
+        }
     }
 
     @objc private func openPrivacySettings() {

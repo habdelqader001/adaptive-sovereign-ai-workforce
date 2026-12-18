@@ -251,7 +251,12 @@ class Handler(BaseHTTPRequestHandler):
             state = gw.public_state(True)
             return self._json(200, {"pid": os.getpid(), "port": self.server.port, "version": __version__, "sessions": gw.sessions.count(),
                                     "browsers": gw.sessions.listing(), "connection": state["connection"], "sparks": state["sparks"],
-                                    "keys_kept_in": gw.secrets.kind})
+                                    "keys_kept_in": gw.secrets.kind, "app_update": gw.app_update.status()})
+        if path == "/gateway/control/app-update":
+            try:
+                return self._json(200, {"ok": True, "next": gw.app_update_now()})
+            except ValueError as exc:
+                raise _Reply(400, str(exc))
         if path == "/gateway/control/stop":
             self._json(200, {"ok": True})
             threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -388,6 +393,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/gateway/releases/auto":
             gw.releases.set_auto(data.get("on") is True)
             return self._json(200, {"ok": True, "auto": gw.releases.auto})
+        if path == "/gateway/app-update/now":
+            if not gw.allow("app-update", 4, 300):
+                raise _Reply(429, "Too many requests. Wait a few minutes.")
+            try:
+                next_step = gw.app_update_now()
+            except ValueError as exc:
+                raise _Reply(400, str(exc))
+            gw.log("app_update_asked", browser=session[:8], next=next_step)
+            return self._json(200, {"ok": True, "next": next_step})
+        if path == "/gateway/app-update/auto":
+            gw.app_update.set_auto(data.get("on") is True)
+            return self._json(200, {"ok": True, "auto": gw.app_update.auto})
         if path == "/gateway/releases/dashboard":
             if not releases.valid(data.get("version")):
                 raise _Reply(400, "That is not a version.")
@@ -465,6 +482,7 @@ def serve(port: int = DEFAULT_PORT, root: Optional[Path] = None, announce: bool 
                              stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
 
     gw.switcher = start_again
+    gw.port = server.port
     write_private(runtime_path(root), json.dumps({"pid": os.getpid(), "port": server.port, "started": time.time()}) + "\n")
     threading.Thread(target=gw.watch, daemon=True, name="watch").start()
     if gw.sessions.count():
