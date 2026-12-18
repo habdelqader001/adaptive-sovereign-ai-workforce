@@ -1475,6 +1475,11 @@ class Gateway:
                 why2 = ("%s has a system update that was cut off: %s unpacked but not set up, and Ubuntu installs nothing new until "
                         "that is finished. Choose to finish it first and connect again, or run sudo dpkg --configure -a on the Spark yourself."
                         % (name, ("%d packages were" % count) if isinstance(count, int) else "some packages were"))
+            elif "needs to be reinstalled" in low:
+                found = re.search(r"package (\S+) needs to be reinstalled", text)
+                what = found.group(1).split(":")[0] if found and re.fullmatch(r"[a-z0-9][a-z0-9+.-]{0,80}", found.group(1).split(":")[0]) else "<package>"
+                why2 = ("Ubuntu on %s will not install anything: an earlier update left %s half-installed, and that version can no longer "
+                        "be downloaded. Run sudo dpkg --remove --force-remove-reinstreq %s on the Spark, then connect again." % (name, what, what))
             elif fail.get("needs_key"):
                 why2 = "%s is not signed in to a Tailscale network yet: enter an auth key." % name
             elif fail.get("needs_password") or "a password is required" in low or "terminal is required" in low:

@@ -150,11 +150,13 @@ def os_release():
 
 def unfinished():
     """Packages a cut-off system update left unpacked but not set up. Ubuntu installs nothing new until
-    `dpkg --configure -a` has finished them. Read without root: (how many, some of their names)."""
+    `dpkg --configure -a` has finished them. Read without root: (how many, some of their names).
+    A package left half-installed (H) is not counted: dpkg cannot finish it, but apt does, by installing
+    its newer version along with what is asked for."""
     code, text = run(["dpkg-query", "-W", "-f=${db:Status-Abbrev}|${Package}\\n"], 30)
     if code != 0:
         return 0, []
-    names = [line.split("|", 1)[1] for line in text.splitlines() if "|" in line and len(line) > 1 and line[1] in "UFHWt"]
+    names = [line.split("|", 1)[1] for line in text.splitlines() if "|" in line and len(line) > 1 and line[1] in "UFWt"]
     return len(names), names
 
 

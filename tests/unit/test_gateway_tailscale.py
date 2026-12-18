@@ -250,6 +250,16 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("dpkg --force-confdef --force-confold --configure -a", self.file("sudo-log"))
         self.assertNotIn("unfinished", answer["facts"], "nothing is left unfinished, and Tailscale is installed")
 
+    def test_a_half_installed_package_is_left_to_apt(self):
+        # dpkg --configure -a cannot finish it; apt installs its newer version along with Tailscale
+        furnish(self.spark, installed=False)
+        (self.spark.root / "dpkg-status").write_text("ii |bash\niHR|firefox\n")
+        answer, _ = tailnet.remote(self.spark.target, "look", timeout=60)
+        self.assertIsNone(tailnet.public(answer["facts"])["unfinished"])
+        (self.spark.root / "dpkg-status").unlink()
+        answer, _ = tailnet.remote(self.spark.target, "up", password=PASSWORD, key=GOOD_KEY, timeout=60)
+        self.assertEqual((answer["failed"], answer["done"]), (None, ["install", "service", "connect"]))
+
     def connected_with_operator(self):
         furnish(self.spark, installed=True)
         for name, text in (("ts-service", "active"), ("ts-enabled", "enabled"), ("ts-operator", ME), ("ts-state", "NeedsLogin")):
@@ -349,6 +359,13 @@ class GatewayTests(unittest.TestCase):
         done = self.gw.tailscale_up(GOOD_KEY, PASSWORD, finish_update=True)
         self.assertEqual((done["state"], done["done"][0]), ("Running", "update-finished"))
         self.assertIn("finish_update", (self.root / "gateway.log").read_text())
+
+    def test_a_package_apt_cannot_reinstall_is_named_with_the_way_out(self):
+        answer = {"failed": {"step": "install", "code": 100, "text": "E: The package firefox needs to be reinstalled, but I can't find an archive for it."}, "done": []}
+        with self.assertRaises(ValueError) as said:
+            self.gw._tailscale_answer("up", "sp-9", {"name": "spark-047d"}, answer, "", PASSWORD, GOOD_KEY)
+        self.assertIn("left firefox half-installed", str(said.exception))
+        self.assertIn("sudo dpkg --remove --force-remove-reinstreq firefox", str(said.exception))
 
     def test_a_refused_key_is_named_as_such(self):
         with self.assertRaises(ValueError) as said:
