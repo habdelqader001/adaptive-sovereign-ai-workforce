@@ -540,10 +540,31 @@ class ConnectionTests(unittest.TestCase):
         self.net = [{"iface": "en0", "address": "172.20.5.9", "prefix": 16}]   # a network it has never been on
         self.gw.discover(wait=True)
         self.assertEqual(self.sweeps, [253], "nothing is probed there by itself")
-        self.assertIn("Scan this network", self.gw.scan["note"])
+        self.assertIn("Search again tries every address", self.gw.scan["note"])
         self.gw.discover(sweep=True, wait=True)
         self.assertEqual(self.sweeps, [253, 253], "only when the operator asks")
         self.assertEqual(self.gw.conn["state"], "idle")
+
+    def test_a_spark_added_by_its_address_is_shown_by_its_own_name(self):
+        self.gw.registry.update("sp-1", name="10.0.0.7")
+        self.facts["hostname"] = "spark-047d"
+        self.gw.connect("sp-1")
+        conn = self.wait("connected", "error")
+        self.assertEqual(conn["spark"]["name"], "spark-047d", "named by itself from the first connection on")
+        sp = self.gw.registry.get("sp-1")
+        self.assertEqual((sp["name"], sp["hostnames"]), ("spark-047d", ["spark-047d.local"]), "and looked for by that name too")
+        self.assertEqual([c["name"] for c in self.gw.candidates()], ["spark-047d"])
+        # one met before this version: renamed at the next search, without connecting
+        self.gw.disconnect()
+        self.gw.registry.update("sp-1", name="10.0.0.7", hostnames=[], hostname="spark-047d.lan")
+        self.gw.discover(wait=True)
+        self.assertEqual(self.gw.registry.get("sp-1")["name"], "spark-047d")
+        # a name of its own, a useless host name or none: left as it is
+        for name, hostname, shown in (("lab-spark", "spark-047d", "lab-spark"), ("10.0.0.7", "localhost", "10.0.0.7"),
+                                      ("10.0.0.7", "10.0.0.7", "10.0.0.7"), ("10.0.0.7", "", "10.0.0.7")):
+            self.gw.registry.update("sp-1", name=name, hostname=hostname)
+            self.gw.discover(wait=True)
+            self.assertEqual(self.gw.registry.get("sp-1")["name"], shown, (name, hostname))
 
     def test_a_lost_connection_is_not_chased_while_no_dashboard_is_open(self):
         self.present = set()

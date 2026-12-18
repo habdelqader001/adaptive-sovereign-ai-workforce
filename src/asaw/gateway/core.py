@@ -91,6 +91,14 @@ def _is_ip(text: str) -> bool:
         return False
 
 
+def _own_name(hostname: Any) -> str:
+    """The Spark's own short name (spark-047d) from the host name it reports, or "" when it gives none worth showing."""
+    if not isinstance(hostname, str) or not hostname or _is_ip(hostname):
+        return ""
+    short = hostname.split(".")[0]
+    return short if netscan.valid_host(short) and short.lower() not in ("localhost", "ubuntu") else ""
+
+
 class Gateway:
     def __init__(self, root: Path, secret_store: SecretStore, remote_dir: Optional[str] = None,
                  sleep: Callable[[float], None] = time.sleep) -> None:
@@ -277,13 +285,28 @@ class Gateway:
             except ValueError:
                 port = 22
             record = dict(existing or {"id": sid, "addresses": {}, "created": time.time()})
-            record.update({"name": alias if _is_ip(hostname) else hostname.split(".")[0],
-                           "hostnames": [] if _is_ip(hostname) else [hostname], "user": user, "port": port,
+            own = _own_name((existing or {}).get("hostname")) if _is_ip(alias) and _is_ip(hostname) else ""
+            record.update({"name": own or (alias if _is_ip(hostname) else hostname.split(".")[0]),   # an address alone: the name it reports
+                           "hostnames": ([own + ".local"] if own else []) if _is_ip(hostname) else [hostname], "user": user, "port": port,
                            "identity": identity, "known_hosts": files, "host_key_alias": key_alias, "host_keys": pinned,
                            "origin": "ssh-config", "ssh_alias": alias,
                            "origin_label": "NVIDIA Sync" if from_sync else "your SSH configuration"})
             if record != existing:
                 self.registry.put(record)
+
+    def _adopt_own_name(self, spark_id: str) -> str:
+        """A Spark added by its address is shown by the name it reports (spark-047d), not by that address, and is
+        also looked for by that name on the next search. A name taken from the SSH configuration stays. Returns the
+        new name, or "" when nothing changed."""
+        sp = self.registry.get(spark_id)
+        own = _own_name((sp or {}).get("hostname"))
+        if not sp or not own or (sp.get("name") and not _is_ip(sp["name"])):
+            return ""
+        hostnames = list(sp.get("hostnames") or [])
+        if own + ".local" not in hostnames:
+            hostnames.append(own + ".local")
+        self.registry.update(spark_id, name=own, hostnames=hostnames)
+        return own
 
     def _legacy_hints(self, nets: Iterable[dict]) -> List[str]:
         """Addresses the `spark` command remembered per network. Only a hint: the host key decides."""
@@ -348,6 +371,8 @@ class Gateway:
                 if sweep:
                     self.new = {k: v for k, v in self.new.items() if v.get("via") == "manual"}
             self.import_ssh_config()
+            for sid in self.registry.sparks():
+                self._adopt_own_name(sid)
             known = {sid: sp for sid, sp in self.registry.sparks().items() if not sp.get("hidden")}
             seen: Dict[str, Dict[str, str]] = {}
             done: set = set()                                         # Sparks this search has found; older findings stay until it ends
@@ -392,7 +417,7 @@ class Gateway:
                 who = "%s %s" % (", ".join(still), "was" if len(still) == 1 else "were")
                 with self._lock:
                     self.scan["note"] = (who + " not found on %s. Check that it is on and joined to this network." % self.scan["network"]) if swept or sweep else (
-                        who + " not found on %s by the quick checks. Scan this network tries every address on it." % self.scan["network"])
+                        who + " not found on %s by the quick checks. Search again tries every address on it." % self.scan["network"])
             with self._lock:
                 self.found = {sid: hit for sid, hit in self.found.items() if sid in done}
 
@@ -652,6 +677,7 @@ class Gateway:
                         "Finish the installation from the connect screen." % (where, name), self._folder_hint(sp, facts))
         product = ((facts.get("dgx") or {}).get("DGX_PRETTY_NAME") or facts.get("product") or "").replace("_", " ")
         self.registry.update(spark_id, product=product, hostname=facts.get("hostname") or "")
+        name = self._adopt_own_name(spark_id) or name
 
         if not reconnecting:
             self._step(gen, "keys", "Preparing the access key")

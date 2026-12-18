@@ -3161,9 +3161,8 @@ fieldset.bare:disabled { opacity: 0.7; }
     else if (scan.note && sparks.length) out.push(muted(scan.note));
     const add = gw.addOpen ? gwAddForm() : null;
     out.push(h("div", { class: "row wrap connect-actions" },
-      btn("Search again", function () { gwDiscover(false); }, { icon: "refresh", cls: "sm", id: "gw-search" }),
-      btn("Scan this network", function () { gwDiscover(true); }, { icon: "scan", cls: "sm", id: "gw-scan",
-        tip: "Tries the SSH port of every address on this network (" + (scan.network || "the local one") + ") and lists devices that answer like a Spark. Use it when a new Spark is not announced." }),
+      btn("Search again", function () { gwDiscover(true); }, { icon: "refresh", cls: "sm", id: "gw-search",
+        tip: "Looks where each Spark was last seen and for the names announced on the network, then tries every address on " + (scan.network || "this network") + " and lists devices that answer like a Spark. Takes a few seconds." }),
       btn("Add by address…", function () { gw.addOpen = !gw.addOpen; gw.addFocus = gw.addOpen; gw.addError = ""; gwApply(); }, { icon: "plus", cls: "sm", id: "gw-add-toggle" })));
     if (add) out.push(add);
     return out;

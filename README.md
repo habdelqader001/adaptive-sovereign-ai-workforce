@@ -172,8 +172,9 @@ It needs nothing installed (standard-library Python 3.9 or later) and does this:
 
 1. **Finds DGX Sparks.** Sparks this computer already signs in to (NVIDIA Sync writes them into the
    SSH configuration) are recognised by their pinned SSH host key wherever they are on the network;
-   new ones that announce themselves are listed too. "Scan this network" and "Add by address" cover
-   networks where nothing is announced.
+   new ones that announce themselves are listed too. "Search again" also tries every address on the
+   network, and "Add by address" covers a Spark it still cannot see. A Spark added by its address
+   is shown by its own name (for example spark-1a2b) once it has been signed in to.
 2. **Signs in once.** If a saved key works, nothing is asked. Otherwise the dashboard asks for your
    user name and password on the Spark one time, installs an access key there and forgets the
    password. With **"Set up the AI Workforce on it if it is not there"** ticked (the default), a
