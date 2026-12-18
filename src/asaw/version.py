@@ -3,4 +3,4 @@
 It is not in pyproject.toml because a change there makes every Spark install the Python packages
 again, which a new version rarely needs.
 """
-VERSION = "0.5.0"
+VERSION = "0.5.1"

@@ -113,7 +113,7 @@ not change do not update themselves. This can be turned off under **Versions…*
 
 ```bash
 scripts/build_mac_app.py --no-dmg                                              # build it and try it on this Mac
-packaging/mac/check_app.py "dist/v0.5.0/Sovereign AI Workforce.app"            # start it, look, quit it
+packaging/mac/check_app.py "dist/v0.5.1/Sovereign AI Workforce.app"            # start it, look, quit it
 ```
 
 For other people it must be signed with a *Developer ID Application* certificate (Apple Developer Program)

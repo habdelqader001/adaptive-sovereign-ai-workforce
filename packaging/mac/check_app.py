@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start the built Mac app the way a person does, look at what it started, quit it, and look again.
 
-    packaging/mac/check_app.py "dist/v0.5.0/Sovereign AI Workforce.app" [--intel]
+    packaging/mac/check_app.py "dist/v0.5.1/Sovereign AI Workforce.app" [--intel]
 
 It uses a folder, a port and a key store of its own and a stand-in for `open`, so a dashboard that is in
 use on this Mac is not touched and no browser opens.

@@ -3,6 +3,13 @@
 Each version's points are shown in the dashboard under Versions. They are written for the person who
 runs a Spark, not for the one who wrote the code.
 
+## 0.5.1
+
+- The connect screen has one Search again button. It also tries every address on the network, which takes a few seconds,
+  so "Scan this network" is gone.
+- A Spark added by its address is shown by its own name (for example spark-047d) instead of that address, and is looked
+  for by that name when its address changes.
+
 ## 0.5.0
 
 - The Mac app updates itself. When a new version is published, it downloads it and checks it: signed by the publisher,
