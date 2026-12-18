@@ -15,7 +15,8 @@
     { id: "cookbook", label: "Cookbooks & profiles", icon: "cookbook", key: "c" },
     { id: "benchmarks", label: "Benchmarks & routing", icon: "benchmarks", key: "b" },
     { group: "System" },
-    { id: "health", label: "Spark health", icon: "health", key: "h" }
+    { id: "health", label: "Spark health", icon: "health", key: "h" },
+    { id: "tailscale", label: "Tailscale", icon: "route", key: "t", shown: function () { return tsShown(); } }
   ];
   // Addresses that existed before this layout keep working (#jobs was the old name of #runs).
   const ALIASES = { jobs: "runs", system: "health", settings: "health", agents: "workspace", registry: "models", cookbooks: "cookbook", routing: "benchmarks", notes: "memory" };
@@ -23,6 +24,7 @@
   const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || "");
   const MOD = IS_MAC ? "⌘" : "Ctrl";
 
+  function navShown(n) { return !n.shown || n.shown(); }
   function navItem(id) { return NAV.find(function (n) { return n.id === id; }) || null; }
   function navGroup(id) {
     let group = "";
@@ -178,6 +180,7 @@
     setNavCount("runs", s.jobs_running, "queued or running", false);
     const notes = s.features && s.features.agent_memory && s.features.agent_memory.notes;      // notes an agent wrote that wait for a person
     setNavCount("memory", notes && isNum(notes.flagged) ? notes.flagged : 0, "held back", true);
+    NAV.forEach(function (n) { if (n.id && navEls[n.id]) navEls[n.id].hidden = !navShown(n); });
 
     const updated = state.systemAt ? clock(state.systemAt) : null;
     els.sideStatus.replaceChildren(
@@ -309,7 +312,7 @@
   function paletteItems() {
     const items = [];
     NAV.forEach(function (n) {
-      if (n.id) items.push({ group: "Go to", label: n.label, icon: n.icon, sub: "G " + n.key.toUpperCase(), run: function () { go(n.id); } });
+      if (n.id && navShown(n)) items.push({ group: "Go to", label: n.label, icon: n.icon, sub: "G " + n.key.toUpperCase(), run: function () { go(n.id); } });
     });
     items.push({ group: "Actions", label: "Start a new run…", icon: "play", run: function () { go("runs"); openNewRun(); } });
     items.push({ group: "Actions", label: "Refresh data", icon: "refresh", sub: "R", run: reloadCurrent });
@@ -424,6 +427,7 @@
     ["/", "Focus the search field of the current view"],
     ["G then O W R A N", "Overview, Agent workspace, Runs, Approvals, Agent memory"],
     ["G then M D C B H", "Models, Discovery, Cookbooks, Benchmarks, Spark health"],
+    ["G then T", "Tailscale (with the dashboard's gateway)"],
     ["R", "Refresh data"],
     ["[", "Collapse or expand the sidebar"],
     ["Esc", "Close the details panel, a menu or a dialog"],
@@ -469,7 +473,7 @@
     if (typingIn(ev.target) || !prefs.keys) return;
     if (goPending && Date.now() - goPending < 1300) {
       goPending = 0;
-      const hit = NAV.find(function (n) { return n.key === key.toLowerCase(); });
+      const hit = NAV.find(function (n) { return n.key === key.toLowerCase() && navShown(n); });
       if (hit) { ev.preventDefault(); go(hit.id); }
       return;
     }

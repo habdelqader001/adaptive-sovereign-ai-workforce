@@ -77,6 +77,12 @@ case "$1" in
 esac
 """
 
+# What a cut-off system update leaves: packages unpacked (iU) or waiting for triggers (it), next to installed ones.
+FAKE_DPKG_QUERY = r"""#!/bin/bash
+cat "$ASAW_TEST_SPARK/dpkg-status" 2>/dev/null || echo "ii |bash"
+"""
+UNFINISHED = "ii |bash\niU |containerd.io\niU |docker-ce\nit |initramfs-tools\niU |dbus\nrc |old-thing\n"
+
 FAKE_CURL = r"""#!/bin/bash
 out=""; url=""
 while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; --proto|--max-time) shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac; done
@@ -102,7 +108,9 @@ printf '%s\n' "$*" >> "$s/sudo-log"
 case "$1" in
   true) exit 0 ;;
   install) dest="${@: -1}"; cp "${@: -2:1}" "$s/root-$(basename "$dest")" ;;
-  env) [[ " $* " == *" install tailscale "* ]] && cp "$s/fake-tailscale" "$s/bin/tailscale" && chmod +x "$s/bin/tailscale" && echo "Setting up tailscale (1.90.6) ..." ;;
+  env) if [[ " $* " == *" dpkg "*" --configure -a "* ]]; then [ -f "$s/dpkg-stuck" ] || rm -f "$s/dpkg-status"; echo "Setting up docker-ce ..."; exit 0; fi
+       [ -f "$s/dpkg-status" ] && { echo "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem."; exit 100; }
+       [[ " $* " == *" install tailscale "* ]] && cp "$s/fake-tailscale" "$s/bin/tailscale" && chmod +x "$s/bin/tailscale" && echo "Setting up tailscale (1.90.6) ..." ;;
   apt-get) echo "Hit:1 https://pkgs.tailscale.com/stable/ubuntu noble InRelease" ;;
   systemctl)
     if [ "$2" = enable ]; then echo active > "$s/ts-service"; echo enabled > "$s/ts-enabled"; fi
@@ -116,7 +124,7 @@ exit 0
 def furnish(spark: "base.StandInSpark", installed: bool) -> None:
     """Give the stand-in Spark the made-up programs; Tailscale itself only when `installed`."""
     root = spark.root
-    for name, text in (("fake-tailscale", FAKE_TAILSCALE), ("bin/systemctl", FAKE_SYSTEMCTL), ("bin/curl", FAKE_CURL), ("bin/sudo", FAKE_SUDO)):
+    for name, text in (("fake-tailscale", FAKE_TAILSCALE), ("bin/systemctl", FAKE_SYSTEMCTL), ("bin/curl", FAKE_CURL), ("bin/sudo", FAKE_SUDO), ("bin/dpkg-query", FAKE_DPKG_QUERY)):
         (root / name).write_text(text)
         os.chmod(str(root / name), 0o755)
     if installed:
@@ -223,6 +231,25 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("systemctl disable --now tailscaled", self.file("sudo-log"))
 
 
+    def test_a_cut_off_system_update_is_named_and_finished_only_when_chosen(self):
+        furnish(self.spark, installed=False)
+        (self.spark.root / "dpkg-status").write_text(UNFINISHED)
+        answer, _ = tailnet.remote(self.spark.target, "look", timeout=60)
+        self.assertEqual(tailnet.public(answer["facts"])["unfinished"],
+                         {"count": 4, "some": ["containerd.io", "docker-ce", "initramfs-tools", "dbus"], "docker": True, "kernel": False})
+        answer, _ = tailnet.remote(self.spark.target, "up", password=PASSWORD, key=GOOD_KEY, timeout=60)
+        self.assertEqual((answer["failed"]["step"], answer["failed"]["unfinished"], answer["done"]), ("unfinished", 4, []))
+        self.assertEqual(self.file("sudo-log"), "", "not chosen: nothing was run as root")
+        (self.spark.root / "dpkg-stuck").write_text("")
+        answer, _ = tailnet.remote(self.spark.target, "up", ("finish-update",), password=PASSWORD, key=GOOD_KEY, timeout=60)
+        self.assertEqual(answer["failed"]["step"], "finish", "said so when dpkg could not finish it")
+        (self.spark.root / "dpkg-stuck").unlink()
+        answer, _ = tailnet.remote(self.spark.target, "up", ("finish-update",), password=PASSWORD, key=GOOD_KEY, timeout=60)
+        self.assertIsNone(answer["failed"], answer)
+        self.assertEqual(answer["done"], ["update-finished", "install", "service", "connect"])
+        self.assertIn("dpkg --force-confdef --force-confold --configure -a", self.file("sudo-log"))
+        self.assertNotIn("unfinished", answer["facts"], "nothing is left unfinished, and Tailscale is installed")
+
     def connected_with_operator(self):
         furnish(self.spark, installed=True)
         for name, text in (("ts-service", "active"), ("ts-enabled", "enabled"), ("ts-operator", ME), ("ts-state", "NeedsLogin")):
@@ -311,6 +338,17 @@ class GatewayTests(unittest.TestCase):
         self.assertNotIn(GOOD_KEY, log)
         self.assertNotIn(PASSWORD, log)
         self.assertIn("tailscale_up", log)
+
+    def test_a_cut_off_system_update_is_explained_and_can_be_finished_from_here(self):
+        (self.spark.root / "dpkg-status").write_text(UNFINISHED)
+        self.assertEqual(self.gw.tailscale_status()["unfinished"]["count"], 4)
+        with self.assertRaises(ValueError) as said:
+            self.gw.tailscale_up(GOOD_KEY, PASSWORD)
+        self.assertIn("system update that was cut off: 4 packages", str(said.exception))
+        self.assertIn("sudo dpkg --configure -a", str(said.exception))
+        done = self.gw.tailscale_up(GOOD_KEY, PASSWORD, finish_update=True)
+        self.assertEqual((done["state"], done["done"][0]), ("Running", "update-finished"))
+        self.assertIn("finish_update", (self.root / "gateway.log").read_text())
 
     def test_a_refused_key_is_named_as_such(self):
         with self.assertRaises(ValueError) as said:

@@ -62,7 +62,9 @@
           tip: "The published versions of the app: install a newer one on this Spark, or go back to an earlier one." }) : null,
         gwFolderUpdates() ? gwUpdateButton("health-update", gwUpdateWaiting()) : null,
         gwCanRestart() ? btn("Restart this Spark…", function () { gwRestartOpen(); }, { cls: "sm", icon: "power", id: "health-restart",
-          tip: "Restarts the Spark with your password on it, then starts the AI Workforce again and reconnects." }) : null) : null);
+          tip: "Restarts the Spark with your password on it, then starts the AI Workforce again and reconnects." }) : null,
+        tsShown() ? btn("Tailscale", function () { go("tailscale"); }, { cls: "sm", icon: "route", id: "health-tailscale",
+          tip: "Put this Spark in a Tailscale network, or take it out. Also under System in the sidebar." }) : null) : null);
 
     // -- inference
     const inf = card("Inference endpoint", busy ? badge("run", busy.kind === "loading" ? "Loading" : "Unloading")
@@ -84,7 +86,6 @@
         c && (c.network_mode || c.ipc_mode || c.user) ? ["Isolation", [c.network_mode ? "network " + c.network_mode : null, c.ipc_mode ? "IPC " + c.ipc_mode : null, c.user ? "user " + c.user : null].filter(Boolean).join(" · ")] : null]),
       mcControls(s));
     out.push(h("div", { class: "grid" }, conn, inf));
-    if (tsCan()) out.push(tsCard());
 
     // -- memory
     const total = mem.MemTotal, used = s.memory_used_gb;

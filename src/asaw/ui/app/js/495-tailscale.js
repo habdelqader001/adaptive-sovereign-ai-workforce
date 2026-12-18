@@ -1,7 +1,35 @@
   // ============================================================ Tailscale on the connected Spark (gateway mode)
-  // The gateway looks on the Spark over its SSH link and, when asked, installs Tailscale, starts it and
-  // joins the network with an auth key. The key and the password go to the gateway for that one
-  // action; the page clears its fields as soon as they are sent and keeps neither.
+  // Its own page under System. The gateway looks on the Spark over its SSH link and, when asked, installs
+  // Tailscale, starts it and joins the network with an auth key. The key and the password go to the gateway
+  // for that one action; the page clears its fields as soon as they are sent and keeps neither.
+  VIEWS.tailscale = {
+    build: function (root) {
+      const U = ui.tailscale = { body: h("div", { class: "stack g4" }) };
+      put(root,
+        h("header", { class: "page-head" },
+          h("div", { class: "page-title" }, h("h1", { tabindex: "-1" }, "Tailscale"),
+            hint("Puts the connected Spark in a Tailscale network, so devices in that network can reach it from anywhere. The dashboard runs Tailscale's own commands on the Spark over its SSH link.", "Tailscale"))),
+        U.body);
+    },
+    enter: function () { renderTs(false); },
+    reload: function () { if (state.ts) { state.ts.at = 0; state.ts.data = null; } renderTs(false); }
+  };
+  // Whether the page is offered at all: the gateway on this computer can do it. tsCan(): and a Spark is connected.
+  function tsShown() { return state.mode === "gateway" && gwHas("tailscale"); }
+  function renderTs(auto) {
+    const U = ui.tailscale;
+    if (!U || (auto && busyIn(U.body))) return;
+    if (!tsShown()) {
+      swap(U.body, [emptyState({ icon: "route", title: "Not available here",
+        text: "Tailscale is set up through the dashboard's gateway on this computer. Open the dashboard from the Sovereign AI Workforce app, or with its launcher." })]);
+      return;
+    }
+    if (!tsCan()) { swap(U.body, [emptyState({ icon: "route", title: "No Spark connected", text: "Connect to a Spark, then come back here." })]); return; }
+    swap(U.body, [tsCard()]);
+  }
+  function tsRerender() {
+    if (state.view === "tailscale") renderTs(true);
+  }
   function tsCan() { return state.mode === "gateway" && gwHas("tailscale") && gwConn().state === "connected"; }
   function tsFor() { const s = gwConn().spark; return s && s.id ? String(s.id) : ""; }
   async function tsLoad() {
@@ -11,7 +39,7 @@
     try { t.data = await gwCall("/gateway/tailscale/status", {}, 70000); t.error = ""; }
     catch (err) { t.error = gwErr(err); }
     finally { t.asking = false; t.at = Date.now(); }
-    if (state.view === "health" && state.ts === t) renderHealth(true);
+    if (state.ts === t) tsRerender();
   }
   function tsWord(f) {
     if (!f.installed) return ["neutral", "Not installed"];
@@ -26,8 +54,7 @@
     const t = state.ts && state.ts.spark === tsFor() ? state.ts : null;
     if (!t || (!t.asking && Date.now() - t.at > 60000)) tsLoad();
     const f = t && t.data, w = f ? tsWord(f) : null;
-    const c = card(h("h2", null, "Tailscale ", hint("Puts this Spark in a Tailscale network, so devices in that network can reach it from anywhere. The dashboard runs Tailscale's own commands on the Spark over its SSH link.", "Tailscale")),
-      w ? badge(w[0], w[1]) : null);
+    const c = card(gwSparkName(), w ? badge(w[0], w[1]) : null);
     c.id = "h-tailscale";
     if (!f) {
       put(c.body, t && t.error ? errorBox(t.error, function () { state.ts.at = 0; tsLoad(); }) : skeleton(3));
@@ -44,6 +71,8 @@
         ["SSH key access", f.ssh_access ? st("warn", "On", "The robotic-sim team's key (claude-robotic-sim-dgx) can log in to " + gwSparkName() + " over SSH without a password. Disconnect removes it.") : st("neutral", "Off")],
         f.installed ? ["Service", f.service ? (f.service === "active" ? "running" : String(f.service)) + (f.enabled ? " · " + (f.enabled === "enabled" ? "starts with the Spark" : String(f.enabled)) : "") : null] : null]),
       !f.installed ? muted(name + " is not in a Tailscale network. Connect asks for the auth key you were given; the dashboard installs Tailscale and joins the network.") : null,
+      !f.installed && f.unfinished ? callout("warn", h("p", null, h("strong", null, "A system update on " + name + " was cut off. "),
+        plural(f.unfinished.count, "package") + " were unpacked but not set up, so Ubuntu installs nothing new yet. Connect offers to finish that update first.")) : null,
       f.state === "Stopped" ? muted(name + " is still a member of " + (f.tailnet || "its network") + ". Reconnect needs no key.") : null,
       f.state === "NeedsMachineAuth" ? callout("warn", h("p", null, "The network asks an administrator to approve this device in Tailscale's admin console. It connects once that is done.")) : null,
       f.problem && f.installed && f.service === "active" ? muted("Tailscale said: " + String(f.problem)) : null,
@@ -54,7 +83,7 @@
           : btn("Connect to Tailscale…", function () { tsConnectOpen(f); }, { cls: "sm primary", icon: "route", id: "ts-connect",
             tip: "Enter the auth key you were given. The dashboard does the rest." }),
         joined || (f.installed && f.service === "active") ? btn("Disconnect…", function () { tsDisconnectOpen(f); }, { cls: "sm", icon: "stop", id: "ts-disconnect" }) : null,
-        iconBtn("refresh", "Look again", function () { state.ts.at = 0; state.ts.data = null; renderHealth(true); }, { cls: "sm", id: "ts-refresh" })));
+        iconBtn("refresh", "Look again", function () { state.ts.at = 0; state.ts.data = null; renderTs(false); }, { cls: "sm", id: "ts-refresh" })));
     return c;
   }
   function tsPassField(id, f) {
@@ -66,7 +95,7 @@
   function tsDone(result, text) {
     if (state.ts && result) { state.ts.data = result; state.ts.at = Date.now(); state.ts.error = ""; }
     notify("ok", text);
-    if (state.view === "health") renderHealth(true);
+    renderTs(false);
   }
   function tsConnectOpen(f) {
     const name = gwSparkName(), reconnect = f.state === "Stopped";
@@ -79,6 +108,17 @@
     const accessField = h("div", { class: "field" }, h("label", { class: "check", for: "ts-ssh-key" }, access,
         h("span", null, "Also let the robotic-sim team's SSH key log in to " + name + " without a password")),
       h("span", { class: "field-hint", id: "ts-ssh-key-help" }, "Adds the public key claude-robotic-sim-dgx to ~/.ssh/authorized_keys of " + (f.user || "your account") + ". Whoever holds its private half can then log in over SSH. Disconnect removes it."));
+    const u = f.unfinished || null;
+    const finish = h("input", { type: "checkbox", id: "ts-finish", "aria-describedby": "ts-finish-help" });
+    const finishField = h("div", { class: "field" },
+      callout("warn", h("p", null, h("strong", null, "A system update on " + name + " was cut off. "),
+        (u ? plural(u.count, "package") + (u.some && u.some.length ? " (" + u.some.slice(0, 3).join(", ") + (u.count > 3 ? ", …" : "") + ")" : "") : "Some packages") +
+        " were unpacked but not set up, and Ubuntu installs nothing new until that is finished.")),
+      h("label", { class: "check", for: "ts-finish" }, finish, h("span", null, "Finish that update first, then install Tailscale")),
+      h("span", { class: "field-hint", id: "ts-finish-help" }, "Runs sudo dpkg --configure -a on " + name + ". It can take several minutes." +
+        (!u || u.docker ? " Docker restarts, so a loaded model stops; load it again afterwards." : "") +
+        (u && u.kernel ? " The update includes a new kernel or driver: restart " + name + " afterwards to use it." : "")));
+    finishField.hidden = !u || !!f.installed;
     const go2 = btn(reconnect ? "Reconnect" : "Connect", null, { cls: "primary", icon: "route", id: "ts-up-go" });
     const cancel = btn("Cancel", function () { d.close(); }, { cls: "ghost" });
     const lines = [];
@@ -91,7 +131,7 @@
         h("span", { class: "field-hint", id: "ts-key-help" }, f.installed && f.service !== "active"
           ? "Leave it empty if " + name + " was in a network before Tailscale was turned off. The key goes to the Spark for this once and is not stored."
           : "The key goes to the Spark for this once and is not stored.")),
-      accessField, pw ? pw.el : null, note, msg];
+      finishField, accessField, pw ? pw.el : null, note, msg];
     const d = openDialog({ title: (reconnect ? "Reconnect " : "Connect ") + name + " to Tailscale", sub: f.tailnet ? String(f.tailnet) : null, body: body, foot: [cancel, go2] });
     focusLater(reconnect ? (pw ? pw.input : go2) : key);
     [key, pw ? pw.input : null].forEach(function (el) { if (el) el.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); go2.click(); } }); });
@@ -104,13 +144,18 @@
       const secret = pw ? pw.input.value : "";
       if (pw) pw.input.value = "";                                  // the key stays for another try; it goes with the dialog
       lock(go2, true); msg.textContent = "";
-      note.textContent = f.installed ? "Connecting…" : "Installing Tailscale and connecting. This can take a few minutes.";
+      const finishing = !finishField.hidden && finish.checked;
+      note.textContent = f.installed ? "Connecting…" : finishing ? "Finishing the system update, then installing Tailscale and connecting. This can take ten minutes or more."
+        : "Installing Tailscale and connecting. This can take a few minutes.";
       try {
-        const r = await gwCall("/gateway/tailscale/up", { key: k, password: secret, ssh_key: access.checked }, 1560000);
+        const r = await gwCall("/gateway/tailscale/up", { key: k, password: secret, ssh_key: access.checked, finish_update: finishing }, finishing ? 3660000 : 1560000);
         key.value = ""; d.close();
-        tsDone(r, name + " is connected to Tailscale" + (r && r.tailnet ? " (" + r.tailnet + ")" : "") + "." + (r && r.ssh_access ? " The robotic-sim SSH key can log in." : ""));
+        const finished = r && Array.isArray(r.done) && r.done.indexOf("update-finished") >= 0;
+        tsDone(r, name + " is connected to Tailscale" + (r && r.tailnet ? " (" + r.tailnet + ")" : "") + "." + (r && r.ssh_access ? " The robotic-sim SSH key can log in." : "") +
+          (finished ? " The cut-off system update was finished first" + (!u || u.docker ? "; if the model stopped, load it again." : ".") : ""));
       } catch (err) {
         note.textContent = ""; msg.textContent = gwErr(err); lock(go2, false);
+        if (/was cut off/.test(msg.textContent) && finishField.hidden) { finishField.hidden = false; finish.focus(); return; }
         if (state.ts) { state.ts.at = 0; }
         (pw && /password/i.test(msg.textContent) ? pw.input : reconnect || !k ? (pw ? pw.input : go2) : key).focus();
       }

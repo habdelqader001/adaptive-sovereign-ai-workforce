@@ -199,8 +199,8 @@ It needs nothing installed (standard-library Python 3.9 or later) and does this:
    It gives up with a message if the Spark is still running after 3 minutes or is not back after
    15. Closing the page meanwhile does not stop any of this.
 
-   **Puts the Spark in a Tailscale network when you ask.** The **Tailscale** card on Spark health
-   shows whether Tailscale is installed and connected, the network and the Spark's addresses there.
+   **Puts the Spark in a Tailscale network when you ask.** The **Tailscale** page (under System in
+   the sidebar) shows whether Tailscale is installed and connected, the network and the Spark's addresses there.
    **Connect to Tailscale…** asks for the auth key you were given (`tskey-auth-…`). If Tailscale is
    missing, the gateway installs it from Tailscale's own package repository (pkgs.tailscale.com),
    the way its install script does, starts its service, and runs `tailscale up` with the key and
@@ -212,9 +212,14 @@ It needs nothing installed (standard-library Python 3.9 or later) and does this:
    also turn the Tailscale service off. Devices in that network can reach the Spark, for example
    over SSH.
 
+   Ubuntu installs nothing while an earlier system update that was cut off is unfinished ("dpkg was
+   interrupted"). The page says so and Connect offers to finish that update first
+   (`sudo dpkg --configure -a`), only when you tick it: it can take several minutes, restarts
+   Docker (a loaded model stops), and a new kernel or driver in it needs a restart of the Spark.
+
    Connect and Reconnect also offer an option, off by default, to let the robotic-sim team's SSH
    key (`claude-robotic-sim-dgx`) log in to your account on the Spark without a password: it is
-   added to `~/.ssh/authorized_keys` only after the Spark has joined, and the card shows whether it
+   added to `~/.ssh/authorized_keys` only after the Spark has joined, and the page shows whether it
    is there. Every Disconnect removes that key first (only that line), then disconnects, and reports
    success only when Tailscale itself no longer says it is running.
 7. **Updates the app on the Spark when you ask.** The project folder on this computer is the source

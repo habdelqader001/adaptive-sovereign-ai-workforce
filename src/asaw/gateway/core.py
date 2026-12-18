@@ -1428,10 +1428,13 @@ class Gateway:
             raise ValueError("%s did not say whether Tailscale is on it (%s)." % (sp.get("name") or spark_id, why))
         return {"spark": {"id": spark_id, "name": sp.get("name") or spark_id, "user": sp.get("user") or ""}, **tailnet.public(answer.get("facts"))}
 
-    def tailscale_up(self, key: str, password: str = "", ssh_key: bool = False) -> Dict[str, Any]:
+    def tailscale_up(self, key: str, password: str = "", ssh_key: bool = False, finish_update: bool = False) -> Dict[str, Any]:
         """Join the connected Spark to a Tailscale network: install Tailscale and start its service if needed,
         then `tailscale up` with the auth key. The key and the password are used for this and not kept.
-        ssh_key: also let tailnet.SSH_ACCESS_KEY log in to the Spark's account (every disconnect removes it)."""
+        ssh_key: also let tailnet.SSH_ACCESS_KEY log in to the Spark's account (every disconnect removes it).
+        finish_update: first finish a system update that was cut off (`dpkg --configure -a`), which Ubuntu
+        requires before it installs anything; only when the person chose it, since it also restarts what
+        those packages run, Docker among them."""
         _check_password(password)
         if key:
             cleaned = tailnet.clean_key(key)
@@ -1439,8 +1442,9 @@ class Gateway:
                 raise ValueError("That is not a Tailscale auth key. It starts with tskey- (for example tskey-auth-...).")
             key = cleaned
         spark_id, sp, target, address = self._connected()
-        self.log("tailscale_up_requested", spark=spark_id, with_key=bool(key), ssh_key=bool(ssh_key))
-        answer, why = tailnet.remote(target, "up", ("ssh-key",) if ssh_key else (), password=password, key=key, timeout=1500)
+        self.log("tailscale_up_requested", spark=spark_id, with_key=bool(key), ssh_key=bool(ssh_key), finish_update=bool(finish_update))
+        options = tuple(name for name, on in (("ssh-key", ssh_key), ("finish-update", finish_update)) if on)
+        answer, why = tailnet.remote(target, "up", options, password=password, key=key, timeout=3600 if finish_update else 1500)
         return self._tailscale_answer("up", spark_id, sp, answer, why, password, key)
 
     def tailscale_down(self, logout: bool = False, stop_service: bool = False, password: str = "") -> Dict[str, Any]:
@@ -1466,7 +1470,12 @@ class Gateway:
                     text = text.replace(s, "(hidden)")
             low = text.lower()
             self.log("tailscale_failed", spark=spark_id, action=action, step=fail.get("step"), code=fail.get("code"))
-            if fail.get("needs_key"):
+            if fail.get("step") == "unfinished" or "dpkg was interrupted" in low:
+                count = fail.get("unfinished")
+                why2 = ("%s has a system update that was cut off: %s unpacked but not set up, and Ubuntu installs nothing new until "
+                        "that is finished. Choose to finish it first and connect again, or run sudo dpkg --configure -a on the Spark yourself."
+                        % (name, ("%d packages were" % count) if isinstance(count, int) else "some packages were"))
+            elif fail.get("needs_key"):
                 why2 = "%s is not signed in to a Tailscale network yet: enter an auth key." % name
             elif fail.get("needs_password") or "a password is required" in low or "terminal is required" in low:
                 why2 = "This needs administrator rights on %s once: enter the password of %s." % (name, user)
@@ -1477,7 +1486,7 @@ class Gateway:
             elif fail.get("step") == "connect" and ("invalid key" in low or "auth key" in low or "authkey" in low or "expired" in low):
                 why2 = "Tailscale refused the auth key: it may be used up, expired or mistyped. Ask for a new one. (%s)" % text.splitlines()[-1][:200]
             else:
-                steps = {"ssh-key": "changing the SSH access key", "verify": "checking the disconnect", "download": "downloading Tailscale's package key", "install": "installing Tailscale", "service": "starting or stopping the Tailscale service",
+                steps = {"ssh-key": "changing the SSH access key", "verify": "checking the disconnect", "download": "downloading Tailscale's package key", "finish": "finishing the cut-off system update", "install": "installing Tailscale", "service": "starting or stopping the Tailscale service",
                          "connect": "connecting to the network", "disconnect": "disconnecting", "logout": "leaving the network"}
                 why2 = "%s failed on %s%s" % (steps.get(str(fail.get("step")), "Tailscale"), name, (": " + text.splitlines()[-1][:300]) if text.strip() else ".")
                 why2 = why2[0].upper() + why2[1:]

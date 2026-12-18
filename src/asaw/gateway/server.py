@@ -373,7 +373,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if path.endswith("/up"):
                     key = data.get("key")
-                    return self._json(200, gw.tailscale_up(key if isinstance(key, str) else "", data.get("password") or "", ssh_key=data.get("ssh_key") is True))
+                    return self._json(200, gw.tailscale_up(key if isinstance(key, str) else "", data.get("password") or "", ssh_key=data.get("ssh_key") is True,
+                                                               finish_update=data.get("finish_update") is True))
                 return self._json(200, gw.tailscale_down(logout=data.get("logout") is True, stop_service=data.get("stop") is True,
                                                          password=data.get("password") or ""))
             except ValueError as exc:

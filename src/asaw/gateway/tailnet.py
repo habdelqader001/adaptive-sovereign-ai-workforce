@@ -148,6 +148,16 @@ def os_release():
     return facts
 
 
+def unfinished():
+    """Packages a cut-off system update left unpacked but not set up. Ubuntu installs nothing new until
+    `dpkg --configure -a` has finished them. Read without root: (how many, some of their names)."""
+    code, text = run(["dpkg-query", "-W", "-f=${db:Status-Abbrev}|${Package}\\n"], 30)
+    if code != 0:
+        return 0, []
+    names = [line.split("|", 1)[1] for line in text.splitlines() if "|" in line and len(line) > 1 and line[1] in "UFHWt"]
+    return len(names), names
+
+
 def look():
     f = {"installed": bool(shutil.which("tailscale")), "user": user, "version": None, "service": None, "enabled": None,
          "state": None, "ips": [], "name": None, "dns_name": None, "tailnet": None, "online": None, "operator": None,
@@ -157,6 +167,11 @@ def look():
         f["enabled"] = (run(["systemctl", "is-enabled", "tailscaled"], 10)[1].strip().splitlines() or [None])[-1]
     if not f["installed"]:
         f["needs_password"] = True
+        count, names = unfinished()
+        if count:
+            f["unfinished"] = {"count": count, "some": names[:6],
+                               "docker": any(n.startswith(("docker", "containerd")) for n in names),
+                               "kernel": any(n.startswith(("linux-image", "linux-modules", "nvidia")) for n in names)}
         return f
     f["version"] = (run(["tailscale", "version"], 10)[1].strip().splitlines() or [None])[0]
     code, text = run(["tailscale", "status", "--json"], 15)
@@ -192,6 +207,17 @@ def install():
     if not distro or not re.match(r"^[a-z]{2,20}$", codename or ""):
         out["failed"] = {"step": "install", "code": 1, "text": "This Spark's system (%s) is not one this dashboard installs Tailscale on." % (rel.get("PRETTY_NAME") or "unknown")}
         raise SystemExit
+    count, names = unfinished()
+    if count and "finish-update" not in options:
+        out["failed"] = {"step": "unfinished", "code": 1, "text": "%d packages of an earlier system update are not set up" % count, "unfinished": count}
+        raise SystemExit
+    if count:                                             # the person chose to finish the cut-off update first
+        step("finish", ["env", "DEBIAN_FRONTEND=noninteractive", "dpkg", "--force-confdef", "--force-confold", "--configure", "-a"], 2400, True)
+        left, _ = unfinished()
+        if left:
+            out["failed"] = {"step": "finish", "code": 1, "text": "%d packages are still not set up after dpkg --configure -a" % left}
+            raise SystemExit
+        out["done"].append("update-finished")
     work = tempfile.mkdtemp(prefix="asaw-tailscale-")
     try:
         keyring = os.path.join(work, "keyring.gpg")
@@ -341,5 +367,5 @@ def public(facts: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """What the page is given about Tailscale on the Spark: plain facts, nothing secret is in them."""
     f = facts or {}
     keep = ("ssh_access", "installed", "user", "version", "service", "enabled", "state", "ips", "name", "dns_name", "tailnet", "online",
-            "operator", "health", "problem", "needs_password")
+            "operator", "health", "problem", "needs_password", "unfinished")
     return {k: f.get(k) for k in keep}
