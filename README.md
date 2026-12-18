@@ -197,6 +197,25 @@ It needs nothing installed (standard-library Python 3.9 or later) and does this:
    starts the AI Workforce and the active model as after any restart, and reopens the dashboard.
    It gives up with a message if the Spark is still running after 3 minutes or is not back after
    15. Closing the page meanwhile does not stop any of this.
+
+   **Puts the Spark in a Tailscale network when you ask.** The **Tailscale** card on Spark health
+   shows whether Tailscale is installed and connected, the network and the Spark's addresses there.
+   **Connect to Tailscale…** asks for the auth key you were given (`tskey-auth-…`). If Tailscale is
+   missing, the gateway installs it from Tailscale's own package repository (pkgs.tailscale.com),
+   the way its install script does, starts its service, and runs `tailscale up` with the key and
+   `--operator=<your account>`. That first time needs the password of your account on the Spark,
+   for `sudo`; after it, connecting and disconnecting need no password. The key reaches
+   `tailscale up` as a file in a private folder that is removed right after (never on a command
+   line), and neither the key nor the password is stored or logged. **Disconnect…** either
+   disconnects for now (Reconnect needs no key) or leaves the network (`tailscale logout`), and can
+   also turn the Tailscale service off. Devices in that network can reach the Spark, for example
+   over SSH.
+
+   Connect and Reconnect also offer an option, off by default, to let the robotic-sim team's SSH
+   key (`claude-robotic-sim-dgx`) log in to your account on the Spark without a password: it is
+   added to `~/.ssh/authorized_keys` only after the Spark has joined, and the card shows whether it
+   is there. Every Disconnect removes that key first (only that line), then disconnects, and reports
+   success only when Tailscale itself no longer says it is running.
 7. **Updates the app on the Spark when you ask.** The project folder on this computer is the source
    of truth. While the dashboard is open the gateway compares it with the connected Spark (reading
    only) and says so when they differ: on the Overview, on Spark health ("App version") and in the

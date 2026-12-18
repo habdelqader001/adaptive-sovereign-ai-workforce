@@ -9,6 +9,9 @@ runs a Spark, not for the one who wrote the code.
   made by the same developer, accepted by Apple. It then restarts as that version once the dashboard has not been used for
   ten minutes, or right away when you choose Update in its menu or under Versions. You can turn this off under Versions.
 - If a new version does not start, the app goes back to the one before by itself and does not try that version again.
+- Spark health: connect the Spark to Tailscale with just an auth key. The password is needed only the first time, to
+  install Tailscale and start its service. An option, off by default, lets the robotic-sim team's SSH key log in without a
+  password; Disconnect always removes that key first and checks that Tailscale really stopped.
 - Coming from 0.4.0: choose "Update the dashboard to 0.5.0" under Versions once. After that the app keeps itself up to date.
 
 ## 0.4.0

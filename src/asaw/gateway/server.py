@@ -358,6 +358,26 @@ class Handler(BaseHTTPRequestHandler):
                 raise _Reply(400, str(exc))
             gw.log("restart_confirmed", browser=session[:8])
             return self._json(200, {"ok": True})
+        if path == "/gateway/tailscale/status":
+            if not gw.allow("tailscale-status", 30, 60):
+                raise _Reply(429, "Too many requests. Wait a minute.")
+            try:
+                return self._json(200, gw.tailscale_status())
+            except ValueError as exc:
+                raise _Reply(400, str(exc))
+        if path in ("/gateway/tailscale/up", "/gateway/tailscale/down"):
+            # The auth key and the password go to the Spark for this one action; neither is kept or logged.
+            if not gw.allow("tailscale-change", 6, 300):
+                raise _Reply(429, "Too many Tailscale changes were asked for. Wait a few minutes.")
+            gw.log("tailscale_confirmed", browser=session[:8], action=path.rsplit("/", 1)[1])
+            try:
+                if path.endswith("/up"):
+                    key = data.get("key")
+                    return self._json(200, gw.tailscale_up(key if isinstance(key, str) else "", data.get("password") or "", ssh_key=data.get("ssh_key") is True))
+                return self._json(200, gw.tailscale_down(logout=data.get("logout") is True, stop_service=data.get("stop") is True,
+                                                         password=data.get("password") or ""))
+            except ValueError as exc:
+                raise _Reply(400, str(exc))
         if path == "/gateway/install/stop":
             return self._json(200, {"ok": True, "stopped": gw.install_stop()})
         if path == "/gateway/update/check":

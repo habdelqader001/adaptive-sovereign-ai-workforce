@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from . import __version__, appupdate, install, netscan, releases, sshlink, update
+from . import __version__, appupdate, install, netscan, releases, sshlink, tailnet, update
 from .store import Registry, SecretStore, Sessions, read_json, write_private
 
 APPROVER_ROUTES = (
@@ -58,7 +58,7 @@ UPDATE_TIMEOUT = 8 * 60    # how long the gateway watches an update before it sa
 UPDATE_PIP_TIMEOUT = 25 * 60   # ...when the update also installs Python packages
 UPDATE_PEEK_EVERY = 600    # with a dashboard page open, the connected Spark is compared with this computer this often (seconds)
 UPDATE_SHOWN_FOR = 3600    # how long the outcome of the last update is offered to the dashboard
-FEATURES = ("install", "remote_dir", "auto_setup", "restart", "update", "releases", "app_update")
+FEATURES = ("install", "remote_dir", "auto_setup", "restart", "update", "releases", "app_update", "tailscale")
 
 
 def is_approver_route(path: str) -> bool:
@@ -1392,6 +1392,72 @@ class Gateway:
             self.conn.update(state="restarting", step="down", spark={"id": spark_id, "name": name}, address=address, since=time.time(),
                              message="%s is restarting" % name, restart={"started": time.time(), "current": "down"})
         threading.Thread(target=self._restart_wait, args=(spark_id, gen, address, before), daemon=True, name="restart").start()
+
+    # ------------------------------------------------------------------ Tailscale on the connected Spark
+    def tailscale_status(self) -> Dict[str, Any]:
+        """Is Tailscale on the connected Spark, and is it in a network? Reads only."""
+        spark_id, sp, target, address = self._connected()
+        answer, why = tailnet.remote(target, "look", timeout=60)
+        if answer is None:
+            raise ValueError("%s did not say whether Tailscale is on it (%s)." % (sp.get("name") or spark_id, why))
+        return {"spark": {"id": spark_id, "name": sp.get("name") or spark_id, "user": sp.get("user") or ""}, **tailnet.public(answer.get("facts"))}
+
+    def tailscale_up(self, key: str, password: str = "", ssh_key: bool = False) -> Dict[str, Any]:
+        """Join the connected Spark to a Tailscale network: install Tailscale and start its service if needed,
+        then `tailscale up` with the auth key. The key and the password are used for this and not kept.
+        ssh_key: also let tailnet.SSH_ACCESS_KEY log in to the Spark's account (every disconnect removes it)."""
+        _check_password(password)
+        if key:
+            cleaned = tailnet.clean_key(key)
+            if not cleaned:
+                raise ValueError("That is not a Tailscale auth key. It starts with tskey- (for example tskey-auth-...).")
+            key = cleaned
+        spark_id, sp, target, address = self._connected()
+        self.log("tailscale_up_requested", spark=spark_id, with_key=bool(key), ssh_key=bool(ssh_key))
+        answer, why = tailnet.remote(target, "up", ("ssh-key",) if ssh_key else (), password=password, key=key, timeout=1500)
+        return self._tailscale_answer("up", spark_id, sp, answer, why, password, key)
+
+    def tailscale_down(self, logout: bool = False, stop_service: bool = False, password: str = "") -> Dict[str, Any]:
+        """Disconnect the connected Spark from its Tailscale network (logout: leave it for good), and
+        optionally stop the Tailscale service there."""
+        _check_password(password)
+        spark_id, sp, target, address = self._connected()
+        options = tuple(name for name, on in (("logout", logout), ("stop-service", stop_service)) if on)
+        self.log("tailscale_down_requested", spark=spark_id, logout=bool(logout), stop_service=bool(stop_service))
+        answer, why = tailnet.remote(target, "down", options, password=password, timeout=300)
+        return self._tailscale_answer("down", spark_id, sp, answer, why, password, "")
+
+    def _tailscale_answer(self, action: str, spark_id: str, sp: dict, answer: Optional[dict], why: str, password: str, key: str) -> Dict[str, Any]:
+        name, user = sp.get("name") or spark_id, sp.get("user") or "the account"
+        if answer is None:
+            self.log("tailscale_failed", spark=spark_id, action=action, why="no answer")
+            raise ValueError("%s did not answer about Tailscale (%s). Nothing was confirmed; look at its state again." % (name, why))
+        fail = answer.get("failed")
+        if fail:
+            text = str(fail.get("text") or "")
+            for s in (password, key):
+                if s:
+                    text = text.replace(s, "(hidden)")
+            low = text.lower()
+            self.log("tailscale_failed", spark=spark_id, action=action, step=fail.get("step"), code=fail.get("code"))
+            if fail.get("needs_key"):
+                why2 = "%s is not signed in to a Tailscale network yet: enter an auth key." % name
+            elif fail.get("needs_password") or "a password is required" in low or "terminal is required" in low:
+                why2 = "This needs administrator rights on %s once: enter the password of %s." % (name, user)
+            elif "not in the sudoers" in low or "not allowed to execute" in low:
+                why2 = "%s is not an administrator on %s, so it cannot install or start Tailscale there." % (user, name)
+            elif "incorrect password" in low or "sorry, try again" in low:
+                why2 = "sudo on %s did not accept that password. Enter the password of %s on the Spark." % (name, user)
+            elif fail.get("step") == "connect" and ("invalid key" in low or "auth key" in low or "authkey" in low or "expired" in low):
+                why2 = "Tailscale refused the auth key: it may be used up, expired or mistyped. Ask for a new one. (%s)" % text.splitlines()[-1][:200]
+            else:
+                steps = {"ssh-key": "changing the SSH access key", "verify": "checking the disconnect", "download": "downloading Tailscale's package key", "install": "installing Tailscale", "service": "starting or stopping the Tailscale service",
+                         "connect": "connecting to the network", "disconnect": "disconnecting", "logout": "leaving the network"}
+                why2 = "%s failed on %s%s" % (steps.get(str(fail.get("step")), "Tailscale"), name, (": " + text.splitlines()[-1][:300]) if text.strip() else ".")
+                why2 = why2[0].upper() + why2[1:]
+            raise ValueError(why2)
+        self.log("tailscale_" + action, spark=spark_id, done=answer.get("done"), state=(answer.get("facts") or {}).get("state"))
+        return {"spark": {"id": spark_id, "name": name, "user": sp.get("user") or ""}, "done": answer.get("done") or [], **tailnet.public(answer.get("facts"))}
 
     def _restart_update(self, gen: int, current: str, message: str) -> None:
         with self._lock:

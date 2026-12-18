@@ -84,6 +84,7 @@
         c && (c.network_mode || c.ipc_mode || c.user) ? ["Isolation", [c.network_mode ? "network " + c.network_mode : null, c.ipc_mode ? "IPC " + c.ipc_mode : null, c.user ? "user " + c.user : null].filter(Boolean).join(" · ")] : null]),
       mcControls(s));
     out.push(h("div", { class: "grid" }, conn, inf));
+    if (tsCan()) out.push(tsCard());
 
     // -- memory
     const total = mem.MemTotal, used = s.memory_used_gb;

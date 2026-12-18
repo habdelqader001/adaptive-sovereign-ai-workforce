@@ -144,6 +144,7 @@
     state.appr = { list: null, error: null };
     state.mem = { list: null, facts: null, log: null, error: null, missing: false, tried: null };
     state.uploads = undefined;
+    state.ts = null;
     actionLog.clear(); openKeys.clear(); closedKeys.clear();
     tasks.seen.clear(); tasks.unroutable.clear();
     for (const key of Object.keys(seqs)) seqs[key] += 1;      // drop responses still in flight

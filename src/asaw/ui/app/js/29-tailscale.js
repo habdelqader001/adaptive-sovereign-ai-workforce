@@ -1,0 +1,155 @@
+  // ============================================================ Tailscale on the connected Spark (gateway mode)
+  // The gateway looks on the Spark over its SSH link and, when asked, installs Tailscale, starts it and
+  // joins the network with an auth key. The key and the password go to the gateway for that one
+  // action; the page clears its fields as soon as they are sent and keeps neither.
+  function tsCan() { return state.mode === "gateway" && gwHas("tailscale") && gwConn().state === "connected"; }
+  function tsFor() { const s = gwConn().spark; return s && s.id ? String(s.id) : ""; }
+  async function tsLoad() {
+    const t = state.ts && state.ts.spark === tsFor() ? state.ts : (state.ts = { spark: tsFor(), data: null, error: "", at: 0, asking: false });
+    if (t.asking) return;
+    t.asking = true;
+    try { t.data = await gwCall("/gateway/tailscale/status", {}, 70000); t.error = ""; }
+    catch (err) { t.error = gwErr(err); }
+    finally { t.asking = false; t.at = Date.now(); }
+    if (state.view === "health" && state.ts === t) renderHealth(true);
+  }
+  function tsWord(f) {
+    if (!f.installed) return ["neutral", "Not installed"];
+    if (f.service && f.service !== "active") return ["neutral", "Turned off"];
+    if (f.state === "Running") return f.online === false ? ["warn", "Connected, offline"] : ["ok", "Connected"];
+    if (f.state === "Stopped") return ["neutral", "Disconnected"];
+    if (f.state === "NeedsMachineAuth") return ["warn", "Waiting for approval"];
+    if (f.state === "Starting") return ["run", "Starting"];
+    return ["neutral", "Not connected"];
+  }
+  function tsCard() {
+    const t = state.ts && state.ts.spark === tsFor() ? state.ts : null;
+    if (!t || (!t.asking && Date.now() - t.at > 60000)) tsLoad();
+    const f = t && t.data, w = f ? tsWord(f) : null;
+    const c = card(h("h2", null, "Tailscale ", hint("Puts this Spark in a Tailscale network, so devices in that network can reach it from anywhere. The dashboard runs Tailscale's own commands on the Spark over its SSH link.", "Tailscale")),
+      w ? badge(w[0], w[1]) : null);
+    c.id = "h-tailscale";
+    if (!f) {
+      put(c.body, t && t.error ? errorBox(t.error, function () { state.ts.at = 0; tsLoad(); }) : skeleton(3));
+      return c;
+    }
+    const name = gwSparkName(), joined = f.state === "Running" || f.state === "Stopped";
+    const ips = Array.isArray(f.ips) ? f.ips : [];
+    put(c.body,
+      kv([
+        f.tailnet ? ["Network", String(f.tailnet)] : null,
+        f.dns_name ? ["Name in the network", h("span", { class: "copyrow" }, h("span", { class: "grow mono xs" }, String(f.dns_name)), copyBtn(f.dns_name, "Name"))] : null,
+        ips.length ? ["Addresses", h("span", { class: "stack" }, ips.map(function (ip) { return h("span", { class: "copyrow" }, h("span", { class: "grow mono xs" }, String(ip)), copyBtn(ip, "Address")); }))] : null,
+        ["Installed", f.installed ? (f.version ? "version " + String(f.version) : "yes") : "no"],
+        ["SSH key access", f.ssh_access ? st("warn", "On", "The robotic-sim team's key (claude-robotic-sim-dgx) can log in to " + gwSparkName() + " over SSH without a password. Disconnect removes it.") : st("neutral", "Off")],
+        f.installed ? ["Service", f.service ? (f.service === "active" ? "running" : String(f.service)) + (f.enabled ? " · " + (f.enabled === "enabled" ? "starts with the Spark" : String(f.enabled)) : "") : null] : null]),
+      !f.installed ? muted(name + " is not in a Tailscale network. Connect asks for the auth key you were given; the dashboard installs Tailscale and joins the network.") : null,
+      f.state === "Stopped" ? muted(name + " is still a member of " + (f.tailnet || "its network") + ". Reconnect needs no key.") : null,
+      f.state === "NeedsMachineAuth" ? callout("warn", h("p", null, "The network asks an administrator to approve this device in Tailscale's admin console. It connects once that is done.")) : null,
+      f.problem && f.installed && f.service === "active" ? muted("Tailscale said: " + String(f.problem)) : null,
+      Array.isArray(f.health) && f.health.length ? callout("warn", [h("p", null, h("strong", null, "Tailscale reports: ")), ul(f.health.map(String))]) : null,
+      h("div", { class: "row wrap" },
+        f.state === "Running" ? null : f.state === "Stopped" && f.service === "active"
+          ? btn("Reconnect", function () { tsConnectOpen(f); }, { cls: "sm primary", icon: "play", id: "ts-reconnect" })
+          : btn("Connect to Tailscale…", function () { tsConnectOpen(f); }, { cls: "sm primary", icon: "route", id: "ts-connect",
+            tip: "Enter the auth key you were given. The dashboard does the rest." }),
+        joined || (f.installed && f.service === "active") ? btn("Disconnect…", function () { tsDisconnectOpen(f); }, { cls: "sm", icon: "stop", id: "ts-disconnect" }) : null,
+        iconBtn("refresh", "Look again", function () { state.ts.at = 0; state.ts.data = null; renderHealth(true); }, { cls: "sm", id: "ts-refresh" })));
+    return c;
+  }
+  function tsPassField(id, f) {
+    const who = f.user || "your account", name = gwSparkName();
+    const pass = h("input", { type: "password", id: id, autocomplete: "current-password", "aria-describedby": id + "-help" });
+    return { input: pass, el: h("div", { class: "field" }, h("label", { for: id }, "Password of " + who + " on " + name), pass,
+      h("span", { class: "field-hint", id: id + "-help" }, "sudo needs it to install and start Tailscale. Used for this once and not stored; after this, connecting and disconnecting need no password.")) };
+  }
+  function tsDone(result, text) {
+    if (state.ts && result) { state.ts.data = result; state.ts.at = Date.now(); state.ts.error = ""; }
+    notify("ok", text);
+    if (state.view === "health") renderHealth(true);
+  }
+  function tsConnectOpen(f) {
+    const name = gwSparkName(), reconnect = f.state === "Stopped";
+    const msg = h("p", { class: "form-msg", role: "alert", id: "ts-up-msg" });
+    const note = h("p", { class: "small muted", role: "status", id: "ts-up-note" });
+    const key = h("input", { type: "password", id: "ts-key", autocomplete: "off", spellcheck: "false", placeholder: "tskey-auth-…", "aria-describedby": "ts-key-help ts-up-msg" });
+    const pw = f.needs_password ? tsPassField("ts-pass", f) : null;
+    const access = h("input", { type: "checkbox", id: "ts-ssh-key", "aria-describedby": "ts-ssh-key-help" });
+    access.checked = !!f.ssh_access;
+    const accessField = h("div", { class: "field" }, h("label", { class: "check", for: "ts-ssh-key" }, access,
+        h("span", null, "Also let the robotic-sim team's SSH key log in to " + name + " without a password")),
+      h("span", { class: "field-hint", id: "ts-ssh-key-help" }, "Adds the public key claude-robotic-sim-dgx to ~/.ssh/authorized_keys of " + (f.user || "your account") + ". Whoever holds its private half can then log in over SSH. Disconnect removes it."));
+    const go2 = btn(reconnect ? "Reconnect" : "Connect", null, { cls: "primary", icon: "route", id: "ts-up-go" });
+    const cancel = btn("Cancel", function () { d.close(); }, { cls: "ghost" });
+    const lines = [];
+    if (!f.installed) lines.push("Installs Tailscale from Tailscale's own package repository (pkgs.tailscale.com), the way its install script does.");
+    if (!f.installed || f.service !== "active") lines.push("Starts the Tailscale service and has it start with the Spark.");
+    lines.push(reconnect ? name + " joins " + (f.tailnet || "its network") + " again." : name + " joins the Tailscale network the key belongs to and gets an address there.");
+    lines.push({ text: "Devices in that network can then reach " + name + ", for example over SSH. Nothing changes on this computer.", warn: true });
+    const body = [effects(lines),
+      reconnect ? null : h("div", { class: "field" }, h("label", { for: "ts-key" }, "Tailscale auth key"), key,
+        h("span", { class: "field-hint", id: "ts-key-help" }, f.installed && f.service !== "active"
+          ? "Leave it empty if " + name + " was in a network before Tailscale was turned off. The key goes to the Spark for this once and is not stored."
+          : "The key goes to the Spark for this once and is not stored.")),
+      accessField, pw ? pw.el : null, note, msg];
+    const d = openDialog({ title: (reconnect ? "Reconnect " : "Connect ") + name + " to Tailscale", sub: f.tailnet ? String(f.tailnet) : null, body: body, foot: [cancel, go2] });
+    focusLater(reconnect ? (pw ? pw.input : go2) : key);
+    [key, pw ? pw.input : null].forEach(function (el) { if (el) el.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); go2.click(); } }); });
+    go2.addEventListener("click", async function () {
+      if (locked(go2)) return;
+      const k = reconnect ? "" : key.value.trim();
+      if (!reconnect && k && !/^tskey-[A-Za-z0-9_-]{8,250}$/.test(k)) { msg.textContent = "That is not a Tailscale auth key. It starts with tskey-."; key.focus(); return; }
+      if (!reconnect && !k && !(f.installed && f.service !== "active")) { msg.textContent = "Enter the auth key."; key.focus(); return; }
+      if (pw && !pw.input.value) { msg.textContent = "Enter the password."; pw.input.focus(); return; }
+      const secret = pw ? pw.input.value : "";
+      if (pw) pw.input.value = "";                                  // the key stays for another try; it goes with the dialog
+      lock(go2, true); msg.textContent = "";
+      note.textContent = f.installed ? "Connecting…" : "Installing Tailscale and connecting. This can take a few minutes.";
+      try {
+        const r = await gwCall("/gateway/tailscale/up", { key: k, password: secret, ssh_key: access.checked }, 1560000);
+        key.value = ""; d.close();
+        tsDone(r, name + " is connected to Tailscale" + (r && r.tailnet ? " (" + r.tailnet + ")" : "") + "." + (r && r.ssh_access ? " The robotic-sim SSH key can log in." : ""));
+      } catch (err) {
+        note.textContent = ""; msg.textContent = gwErr(err); lock(go2, false);
+        if (state.ts) { state.ts.at = 0; }
+        (pw && /password/i.test(msg.textContent) ? pw.input : reconnect || !k ? (pw ? pw.input : go2) : key).focus();
+      }
+    });
+    return d;
+  }
+  function tsDisconnectOpen(f) {
+    const name = gwSparkName();
+    const msg = h("p", { class: "form-msg", role: "alert" });
+    const pause = h("input", { type: "radio", name: "ts-how", id: "ts-how-pause" });
+    pause.checked = true;
+    const leave = h("input", { type: "radio", name: "ts-how", id: "ts-how-leave" });
+    const stop = h("input", { type: "checkbox", id: "ts-stop" });
+    const pw = tsPassField("ts-down-pass", f);
+    const go2 = btn("Disconnect", null, { cls: "danger solid", icon: "stop", id: "ts-down-go" });
+    const cancel = btn("Cancel", function () { d.close(); }, { cls: "ghost" });
+    const showPass = function () { pw.el.hidden = !(stop.checked || f.needs_password); };
+    stop.addEventListener("change", showPass);
+    const body = [
+      h("div", { class: "stack" },
+        h("label", { class: "check", for: "ts-how-pause" }, pause, h("span", null, h("strong", null, "Disconnect for now. "), name + " stays a member of " + (f.tailnet || "the network") + "; Reconnect needs no key.")),
+        h("label", { class: "check", for: "ts-how-leave" }, leave, h("span", null, h("strong", null, "Leave the network. "), name + " is removed from it; joining again needs a new auth key.")),
+        h("label", { class: "check", for: "ts-stop" }, stop, h("span", null, "Also turn off the Tailscale service, so it does not start with the Spark"))),
+      f.ssh_access ? callout("info", h("p", null, "The robotic-sim team's SSH key is removed from " + name + " first, whichever you choose.")) : null,
+      pw.el, msg];
+    const d = openDialog({ title: "Disconnect " + name + " from Tailscale?", sub: f.dns_name ? String(f.dns_name) : null, body: body, foot: [cancel, go2] });
+    showPass();
+    focusLater(cancel);
+    go2.addEventListener("click", async function () {
+      if (locked(go2)) return;
+      if (!pw.el.hidden && !pw.input.value) { msg.textContent = "Enter the password."; pw.input.focus(); return; }
+      const secret = pw.el.hidden ? "" : pw.input.value;
+      pw.input.value = "";
+      lock(go2, true); msg.textContent = "";
+      try {
+        const r = await gwCall("/gateway/tailscale/down", { logout: leave.checked, stop: stop.checked, password: secret }, 330000);
+        d.close();
+        tsDone(r, (leave.checked ? name + " left the Tailscale network." : name + " is disconnected from Tailscale.") + (r && (r.done || []).indexOf("ssh-key-removed") >= 0 ? " The robotic-sim SSH key was removed." : ""));
+      } catch (err) { msg.textContent = gwErr(err); lock(go2, false); }
+    });
+    return d;
+  }
