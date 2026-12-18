@@ -328,7 +328,7 @@ class HelperTests(unittest.TestCase):
 
     def stand_in_open(self, starts: bool) -> None:
         """`open -n -a APP --args --updated`: noted, and (when the new app works) a gateway starts answering."""
-        script = '#!/bin/sh\necho "$@" >> "%s"\n' % self.opened
+        script = '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' % self.opened   # not echo: a Linux sh takes -n as its own
         if starts:
             script += '%s -c \'%s\' %d >/dev/null 2>&1 &\necho "server $!" >> "%s"\n' % (sys.executable, SERVER.replace("'", "'\\''"), self.port, self.opened)
         (self.bin / "open").write_text(script)
