@@ -3,6 +3,13 @@
 Each version's points are shown in the dashboard under Versions. They are written for the person who
 runs a Spark, not for the one who wrote the code.
 
+## 0.5.2
+
+- Tailscale has its own page, under System in the sidebar (also a button on Spark health).
+- A Spark whose last system update was cut off could not install Tailscale ("dpkg was interrupted"). The page now says so,
+  and Connect offers to finish that update first. Only when you tick it: it can take several minutes and restarts Docker,
+  so a loaded model stops; a new kernel or driver in it needs a restart of the Spark.
+
 ## 0.5.1
 
 - The connect screen has one Search again button. It also tries every address on the network, which takes a few seconds,
